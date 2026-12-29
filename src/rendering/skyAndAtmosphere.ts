@@ -9,7 +9,11 @@ import { MANHATTAN_GRID_ANGLE_RAD } from '../world/worldCoords.ts';
 const SKY_DOME_RADIUS = 26000;
 const PMREM_SPHERE_RADIUS = 50;
 const DEFAULT_SHADOW_MAP_SIZE = 2048;
-const DEFAULT_SHADOW_FRUSTUM_EXTENT = 260;
+const DEFAULT_SHADOW_FRUSTUM_EXTENT = 175;
+const DEFAULT_SHADOW_BIAS = -0.0003;
+const DEFAULT_SHADOW_NORMAL_BIAS = 0.045;
+const SHADOW_NORMAL_BIAS_PER_TEXEL =
+  DEFAULT_SHADOW_NORMAL_BIAS / ((DEFAULT_SHADOW_FRUSTUM_EXTENT * 2) / DEFAULT_SHADOW_MAP_SIZE);
 const MIN_SHADOW_MAP_SIZE = 256;
 const MAX_SHADOW_MAP_SIZE = 4096;
 const MIN_SHADOW_FRUSTUM_EXTENT = 30;
@@ -17,6 +21,13 @@ const MAX_SHADOW_FRUSTUM_EXTENT = 800;
 const SHADOW_LIGHT_DISTANCE = 760;
 const SHADOW_CAMERA_NEAR = 20;
 const SHADOW_CAMERA_FAR = 1650;
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const denom = edge1 - edge0;
+  if (Math.abs(denom) <= 1e-6) return x >= edge1 ? 1 : 0;
+  const t = Math.max(0, Math.min(1, (x - edge0) / denom));
+  return t * t * (3 - 2 * t);
+}
 
 // ---------------------------------------------------------------------------
 // Preset Definitions
@@ -87,186 +98,186 @@ function makeManhattanCrossStreetDir(
 
 const PRESET_CONFIGS: Record<TimeOfDayPreset, SkyPresetConfig> = {
   'golden-hour': {
-    // Iconic Insomniac Spider-Man late-afternoon Manhattanhenge sunlight slicing down cross-streets
+    // PS5 Insomniac Spider-Man 2 Manhattanhenge: blazing amber-gold key vs deep cool-cobalt shadow fill
     sunDirection: makeManhattanCrossStreetDir(true, 11.0),
-    sunColor: 0xffae57,
-    sunIntensity: 3.35,
-    ambientColor: 0x736b8e,
-    hemiSkyColor: 0x6d84cc,
-    hemiGroundColor: 0x4f3829,
-    hemiIntensity: 0.78,
+    sunColor: 0xff9d42,
+    sunIntensity: 4.4,
+    ambientColor: 0x465c8c,
+    hemiSkyColor: 0x3b67a8,
+    hemiGroundColor: 0x16141c,
+    hemiIntensity: 0.62,
     cityBounceDir: [0.76, 0.28, 0.58],
-    cityBounceColor: 0xff934a,
-    cityBounceIntensity: 0.42,
-    fogColor: 0xd49164,
-    fogDensity: 0.000092,
+    cityBounceColor: 0xe87a34,
+    cityBounceIntensity: 0.26,
+    fogColor: 0xde9355,
+    fogDensity: 0.000086,
     wetness: 0.18,
-    nightEmissive: 0.35,
-    environmentIntensity: 1.05,
+    nightEmissive: 0.38,
+    environmentIntensity: 0.94,
 
-    zenithColor: 0x1a2a64,
-    midSkyColor: 0x4b6ba8,
-    horizonColor: 0xd49164,
-    antiSolarColor: 0x8f5f7e,
-    sunScatterColor: 0xff9d47,
-    sunDiskColor: 0xfff0d0,
-    groundBounceColor: 0x3b2c25,
-    urbanGlowColor: 0xeb8d3f,
-    urbanGlowAccentColor: 0xd96b43,
-    urbanGlowStrength: 0.44,
-    urbanGlowFalloff: 10.5,
-    rayleighStrength: 1.15,
-    mieStrength: 1.35,
-    mieG: 0.79,
+    zenithColor: 0x12194a,
+    midSkyColor: 0x345294,
+    horizonColor: 0xde9355,
+    antiSolarColor: 0x7d4c78,
+    sunScatterColor: 0xff8e36,
+    sunDiskColor: 0xfff4d6,
+    groundBounceColor: 0x221a1f,
+    urbanGlowColor: 0xf08834,
+    urbanGlowAccentColor: 0xd45b42,
+    urbanGlowStrength: 0.48,
+    urbanGlowFalloff: 11.5,
+    rayleighStrength: 1.28,
+    mieStrength: 1.58,
+    mieG: 0.81,
     sunDiskStrength: 1.0,
     moonStrength: 0.0,
-    starIntensity: 0.08,
+    starIntensity: 0.1,
 
-    cloudCoverage: 0.46,
-    cloudSoftness: 0.18,
-    cloudLitColor: 0xffad58,
-    cloudShadowColor: 0x4d4368,
-    cloudUnderGlowColor: 0xff8038,
-    cloudUnderGlowStrength: 0.55,
-    cloudCirrusStrength: 0.42,
+    cloudCoverage: 0.48,
+    cloudSoftness: 0.16,
+    cloudLitColor: 0xffb45c,
+    cloudShadowColor: 0x2a2748,
+    cloudUnderGlowColor: 0xff6e2b,
+    cloudUnderGlowStrength: 0.68,
+    cloudCirrusStrength: 0.48,
     cloudWindSpeed: [0.0085, 0.0038],
   },
 
   midday: {
-    // Crisp bright NYC summer blue sky, crisp sun shadows, bright reflective glass
-    sunDirection: [-0.33, 0.85, 0.41],
-    sunColor: 0xfff8eb,
-    sunIntensity: 3.85,
-    ambientColor: 0x90b6dc,
-    hemiSkyColor: 0x84b9f4,
-    hemiGroundColor: 0x5c5e64,
-    hemiIntensity: 0.96,
+    // High-contrast sunlit NYC summer: brilliant white-gold key vs deep cool azure canyon shadows
+    sunDirection: [-0.36, 0.81, 0.46],
+    sunColor: 0xfff4df,
+    sunIntensity: 4.0,
+    ambientColor: 0x5e8ec9,
+    hemiSkyColor: 0x5c94d8,
+    hemiGroundColor: 0x292d38,
+    hemiIntensity: 0.68,
     cityBounceDir: [0.62, 0.42, -0.66],
-    cityBounceColor: 0xb8d4f0,
-    cityBounceIntensity: 0.35,
-    fogColor: 0xb5cfe8,
-    fogDensity: 0.000062,
+    cityBounceColor: 0x8ab8eb,
+    cityBounceIntensity: 0.22,
+    fogColor: 0xa8c8e8,
+    fogDensity: 0.000058,
     wetness: 0.05,
-    nightEmissive: 0.05,
-    environmentIntensity: 1.2,
+    nightEmissive: 0.04,
+    environmentIntensity: 1.02,
 
-    zenithColor: 0x1856ba,
-    midSkyColor: 0x4e96e6,
-    horizonColor: 0xb5cfe8,
-    antiSolarColor: 0x8bb6e2,
-    sunScatterColor: 0xfff5de,
+    zenithColor: 0x0d3fa6,
+    midSkyColor: 0x3682df,
+    horizonColor: 0xa8c8e8,
+    antiSolarColor: 0x7caee0,
+    sunScatterColor: 0xfff3d8,
     sunDiskColor: 0xffffff,
-    groundBounceColor: 0x4c545e,
-    urbanGlowColor: 0xdbe6f0,
-    urbanGlowAccentColor: 0xc9daeb,
-    urbanGlowStrength: 0.14,
-    urbanGlowFalloff: 14.0,
-    rayleighStrength: 0.85,
-    mieStrength: 0.65,
-    mieG: 0.84,
+    groundBounceColor: 0x2d3542,
+    urbanGlowColor: 0xcfe0f2,
+    urbanGlowAccentColor: 0xbad2eb,
+    urbanGlowStrength: 0.12,
+    urbanGlowFalloff: 14.5,
+    rayleighStrength: 1.05,
+    mieStrength: 0.78,
+    mieG: 0.85,
     sunDiskStrength: 1.0,
     moonStrength: 0.0,
     starIntensity: 0.0,
 
-    cloudCoverage: 0.36,
-    cloudSoftness: 0.17,
-    cloudLitColor: 0xffffff,
-    cloudShadowColor: 0x8ba3c0,
-    cloudUnderGlowColor: 0xd4e2f0,
-    cloudUnderGlowStrength: 0.12,
-    cloudCirrusStrength: 0.32,
+    cloudCoverage: 0.38,
+    cloudSoftness: 0.15,
+    cloudLitColor: 0xfffcf5,
+    cloudShadowColor: 0x5a779e,
+    cloudUnderGlowColor: 0xbcd0e8,
+    cloudUnderGlowStrength: 0.14,
+    cloudCirrusStrength: 0.35,
     cloudWindSpeed: [0.007, 0.0025],
   },
 
   'neon-rain-night': {
-    // Dramatic wet-mirror rain-soaked midnight Manhattan: deep indigo storm sky, crisp moonlight rim, restrained amber-cyan NYC glow
+    // Moody cinematic midnight navy (#030711), crisp silver-blue moonlight key, subtle deep indigo fill for blazing NYC neon & warm office interiors
     sunDirection: [0.52, 0.55, 0.65],
-    sunColor: 0x7aa4e8,
-    sunIntensity: 0.65,
-    ambientColor: 0x141d30,
-    hemiSkyColor: 0x141d30,
-    hemiGroundColor: 0x181c28,
-    hemiIntensity: 0.34,
+    sunColor: 0x9bc0ff,
+    sunIntensity: 0.95,
+    ambientColor: 0x0c1528,
+    hemiSkyColor: 0x111e38,
+    hemiGroundColor: 0x080b14,
+    hemiIntensity: 0.26,
     cityBounceDir: [-0.72, 0.16, -0.68],
-    cityBounceColor: 0x3b608c,
-    cityBounceIntensity: 0.18,
-    fogColor: 0x0b1222,
-    fogDensity: 0.00055,
-    wetness: 0.92,
+    cityBounceColor: 0x2b4b7a,
+    cityBounceIntensity: 0.14,
+    fogColor: 0x030711,
+    fogDensity: 0.00046,
+    wetness: 0.95,
     nightEmissive: 1.0,
-    environmentIntensity: 0.55,
+    environmentIntensity: 0.42,
 
-    zenithColor: 0x040814,
-    midSkyColor: 0x0a1326,
-    horizonColor: 0x131e36,
-    antiSolarColor: 0x091122,
-    sunScatterColor: 0x2a4678,
-    sunDiskColor: 0xcce0ff,
-    groundBounceColor: 0x0b1120,
-    urbanGlowColor: 0x5c4a26,
-    urbanGlowAccentColor: 0x1b6d82,
-    urbanGlowStrength: 0.28,
-    urbanGlowFalloff: 11.0,
-    rayleighStrength: 0.24,
-    mieStrength: 0.18,
-    mieG: 0.78,
+    zenithColor: 0x02050d,
+    midSkyColor: 0x040917,
+    horizonColor: 0x030711,
+    antiSolarColor: 0x050b1a,
+    sunScatterColor: 0x2c4c86,
+    sunDiskColor: 0xd8e8ff,
+    groundBounceColor: 0x040812,
+    urbanGlowColor: 0x755224,
+    urbanGlowAccentColor: 0x16688a,
+    urbanGlowStrength: 0.3,
+    urbanGlowFalloff: 11.5,
+    rayleighStrength: 0.2,
+    mieStrength: 0.22,
+    mieG: 0.8,
     sunDiskStrength: 0.0,
     moonStrength: 1.0,
-    starIntensity: 0.92,
+    starIntensity: 0.96,
 
-    cloudCoverage: 0.54,
-    cloudSoftness: 0.22,
-    cloudLitColor: 0x1e3459,
-    cloudShadowColor: 0x060b18,
-    cloudUnderGlowColor: 0x2b303a,
-    cloudUnderGlowStrength: 0.22,
-    cloudCirrusStrength: 0.1,
+    cloudCoverage: 0.56,
+    cloudSoftness: 0.2,
+    cloudLitColor: 0x223b68,
+    cloudShadowColor: 0x03060f,
+    cloudUnderGlowColor: 0x3a2e28,
+    cloudUnderGlowStrength: 0.26,
+    cloudCirrusStrength: 0.12,
     cloudWindSpeed: [0.0135, 0.006],
   },
 
   dawn: {
-    // Pastel peach/rose Hudson sunrise over cool misty blue skyline
+    // Crisp rose-gold reverse-Manhattanhenge sunrise slicing across cool misty blue Hudson canyons
     sunDirection: makeManhattanCrossStreetDir(false, 8.8),
-    sunColor: 0xffba94,
-    sunIntensity: 2.5,
-    ambientColor: 0x7886a8,
-    hemiSkyColor: 0x7e99cc,
-    hemiGroundColor: 0x5c4a54,
-    hemiIntensity: 0.78,
+    sunColor: 0xffab84,
+    sunIntensity: 3.4,
+    ambientColor: 0x4b6496,
+    hemiSkyColor: 0x4e74b5,
+    hemiGroundColor: 0x1b1a26,
+    hemiIntensity: 0.58,
     cityBounceDir: [-0.8, 0.26, -0.54],
-    cityBounceColor: 0xe89ca8,
-    cityBounceIntensity: 0.36,
-    fogColor: 0x9ca7c4,
-    fogDensity: 0.000118,
-    wetness: 0.35,
-    nightEmissive: 0.55,
-    environmentIntensity: 0.96,
+    cityBounceColor: 0xd97d8e,
+    cityBounceIntensity: 0.24,
+    fogColor: 0x8c9ec4,
+    fogDensity: 0.000112,
+    wetness: 0.36,
+    nightEmissive: 0.52,
+    environmentIntensity: 0.88,
 
-    zenithColor: 0x213562,
-    midSkyColor: 0x627cb2,
-    horizonColor: 0x9ca7c4,
-    antiSolarColor: 0x6c7fa8,
-    sunScatterColor: 0xff9f8c,
-    sunDiskColor: 0xfff3e6,
-    groundBounceColor: 0x3b3542,
-    urbanGlowColor: 0xe3967b,
-    urbanGlowAccentColor: 0xd47d96,
-    urbanGlowStrength: 0.34,
-    urbanGlowFalloff: 10.0,
-    rayleighStrength: 1.08,
-    mieStrength: 1.18,
-    mieG: 0.76,
+    zenithColor: 0x13224d,
+    midSkyColor: 0x44639e,
+    horizonColor: 0x8c9ec4,
+    antiSolarColor: 0x536b9c,
+    sunScatterColor: 0xff8f78,
+    sunDiskColor: 0xfff1e0,
+    groundBounceColor: 0x222230,
+    urbanGlowColor: 0xe88a72,
+    urbanGlowAccentColor: 0xc96c8e,
+    urbanGlowStrength: 0.38,
+    urbanGlowFalloff: 10.5,
+    rayleighStrength: 1.18,
+    mieStrength: 1.38,
+    mieG: 0.79,
     sunDiskStrength: 1.0,
     moonStrength: 0.0,
-    starIntensity: 0.18,
+    starIntensity: 0.2,
 
     cloudCoverage: 0.5,
-    cloudSoftness: 0.19,
-    cloudLitColor: 0xffae9d,
-    cloudShadowColor: 0x5a688c,
-    cloudUnderGlowColor: 0xff8b82,
-    cloudUnderGlowStrength: 0.58,
-    cloudCirrusStrength: 0.48,
+    cloudSoftness: 0.17,
+    cloudLitColor: 0xffa694,
+    cloudShadowColor: 0x34436b,
+    cloudUnderGlowColor: 0xff7d78,
+    cloudUnderGlowStrength: 0.64,
+    cloudCirrusStrength: 0.52,
     cloudWindSpeed: [0.0065, 0.003],
   },
 };
@@ -385,11 +396,12 @@ float fbm3(vec2 p) {
 
 float sphericalAirmass(float cosZenith, float scaleHeightRatio) {
   float mu = max(cosZenith, 0.0);
-  float r = 1.0 / scaleHeightRatio;
+  float r = 1.0 / max(scaleHeightRatio, 1e-6);
   float rMu = r * mu;
   // Rationalized form prevents catastrophic float cancellation at zenith
   float num = 2.0 * r + 1.0;
-  return num / (sqrt(rMu * rMu + num) + rMu);
+  float denom = max(sqrt(max(rMu * rMu + num, 0.0)) + rMu, 1e-5);
+  return num / denom;
 }
 
 float henyeyGreenstein(float cosTheta, float g) {
@@ -437,7 +449,7 @@ vec3 sampleStarLayer(vec3 dir, float gridScale, float densityThreshold, float ti
     float dist = length(f - starPos);
 
     // Sharp pinpoint falloff
-    float mag = (rnd.x - densityThreshold) / (1.0 - densityThreshold);
+    float mag = (rnd.x - densityThreshold) / max(1.0 - densityThreshold, 1e-4);
     float size = mix(0.045, 0.115, mag * mag);
     float core = 1.0 - smoothstep(0.0, size, dist);
     float brightness = core * core * mix(0.25, 2.2, mag * mag * mag);
@@ -468,18 +480,21 @@ vec3 renderMoon(vec3 dir, vec3 moonDir, float cosTheta) {
   float moonAngularRadius = 0.024; // Slight cinematic scale over NYC skyline
   float cosEdge = cos(moonAngularRadius);
 
-  // Atmospheric misty moonlit halo + faint 22-degree ice ring
+  // Atmospheric misty moonlit halo + faint 22-degree ice ring (Adreno 740 safe pow/acos guards)
   float posCos = max(cosTheta, 0.0);
-  float innerGlow = pow(posCos, 38.0) * 0.42;
-  float midGlow = pow(posCos, 6.0) * 0.12;
-  float haloDelta = (acos(clamp(cosTheta, -1.0, 1.0)) - 0.16) * 26.0;
+  float posCos2 = posCos * posCos;
+  float innerGlow = (posCos > 0.001 ? pow(max(posCos, 1e-5), 38.0) : 0.0) * 0.42;
+  float midGlow = (posCos2 * posCos2 * posCos2) * 0.12;
+  float haloDelta = (acos(clamp(cosTheta, -0.999999, 0.999999)) - 0.16) * 26.0;
   float haloRing = exp(-(haloDelta * haloDelta)) * 0.035;
   vec3 col = uSunDiskColor * (innerGlow + midGlow + haloRing);
 
   if (cosTheta > cosEdge - 0.002) {
     // Tangent frame on lunar disk
     vec3 refUp = abs(moonDir.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-    vec3 moonRight = normalize(cross(refUp, moonDir));
+    vec3 rawRight = cross(refUp, moonDir);
+    float rightLen = length(rawRight);
+    vec3 moonRight = rightLen > 1e-5 ? (rawRight / rightLen) : vec3(1.0, 0.0, 0.0);
     vec3 moonUp = cross(moonDir, moonRight);
     vec2 lunarUV = vec2(dot(dir, moonRight), dot(dir, moonUp)) / moonAngularRadius;
     float r2 = dot(lunarUV, lunarUV);
@@ -491,7 +506,7 @@ vec3 renderMoon(vec3 dir, vec3 moonDir, float cosTheta) {
       float maria = fbm3(lunarUV * 2.8 + vec2(3.1, 1.7));
       float craters = valueNoise(lunarUV * 9.5 + vec2(7.4, 2.2));
       float albedo = mix(0.64, 1.0, smoothstep(0.32, 0.68, maria)) * (0.92 + 0.08 * craters);
-      float limb = 0.72 + 0.28 * pow(max(sphereZ, 0.0), 0.45);
+      float limb = 0.72 + 0.28 * (sphereZ > 1e-5 ? pow(max(sphereZ, 1e-5), 0.45) : 0.0);
       col += uSunDiskColor * albedo * limb * edgeAA * 2.85;
     }
   }
@@ -521,13 +536,24 @@ void main() {
   vec3 sunTransmittance = exp(-BETA_R * sunAirmass * (1.2 + uRayleighStrength * 0.55));
   vec3 rayleighInscatter = (1.0 - exp(-BETA_R * min(airmassR, 28.0) * uRayleighStrength));
 
-  // Smooth artistic + physical zenith -> mid-sky -> horizon profile (guarded against FP32 >1.0 overshoot NaN)
+  // Smooth artistic + physical zenith -> mid-sky -> horizon profile (strictly positive pow base for Adreno 740)
   float oneMinusElev = max(0.0, 1.0 - clamp(elev, 0.0, 1.0));
-  float horizonFactor = pow(oneMinusElev, 3.2);
-  float midFactor = pow(oneMinusElev, 1.35);
+  float safeOneMinus = max(oneMinusElev, 1e-5);
+  float horizonFactor = pow(safeOneMinus, 3.35);
+  float midFactor = pow(safeOneMinus, 1.32);
 
   vec3 baseSky = mix(uZenithColor, uMidSkyColor, smoothstep(0.0, 0.78, midFactor));
   baseSky = mix(baseSky, uHorizonColor, smoothstep(0.12, 1.0, horizonFactor));
+
+  // Crisp atmospheric golden/sun-side horizon haze band contrasting against deep dramatic zenith
+  float posCos = max(cosTheta, 0.0);
+  float posCos2 = posCos * posCos;
+  float wideSunHalo = posCos2 * posCos2;
+  float posCos6 = wideSunHalo * posCos2;
+  float sunAzimuthWarmth = smoothstep(-0.35, 0.85, cosTheta);
+  float horizonHazeBand = exp(-elev * 12.5) * smoothstep(-0.04, 0.025, dir.y);
+  vec3 hazeTint = mix(uHorizonColor, uSunScatterColor, sunAzimuthWarmth * 0.42 * uSunDiskStrength);
+  baseSky = mix(baseSky, hazeTint, horizonHazeBand * (0.26 + 0.24 * sunAzimuthWarmth * uSunDiskStrength));
 
   // Physical Rayleigh angular modulation (subtle brightness boost along sun meridian & horizon)
   float phaseR = 0.75 * (1.0 + cosTheta * cosTheta);
@@ -536,15 +562,14 @@ void main() {
 
   // Belt of Venus / anti-solar twilight hue band at low sun elevations
   float antiSolarMask = (1.0 - smoothstep(-0.85, 0.15, cosTheta)) * exp(-abs(dir.y - 0.06) * 9.5);
-  baseSky = mix(baseSky, uAntiSolarColor, antiSolarMask * 0.42 * smoothstep(0.0, 0.22, elev + 0.04));
+  baseSky = mix(baseSky, uAntiSolarColor, antiSolarMask * 0.44 * smoothstep(0.0, 0.22, elev + 0.04));
 
   // Mie forward-scattering golden aureole & sun-side horizon glow
   float phaseM = henyeyGreenstein(cosTheta, uMieG);
-  float wideSunHalo = pow(max(cosTheta, 0.0), 4.0);
-  float horizonMieBoost = mix(1.0, 2.35, exp(-elev * 6.5));
-  float mieOptical = 1.0 - exp(-min(airmassM, 18.0) * 0.055);
-  vec3 mieScatter = uSunScatterColor * mix(vec3(1.0), sunTransmittance * 1.45, 0.35)
-    * (phaseM * 0.58 + wideSunHalo * 0.26 * mieOptical)
+  float horizonMieBoost = mix(1.0, 2.55, exp(-elev * 6.8));
+  float mieOptical = 1.0 - exp(-min(airmassM, 18.0) * 0.058);
+  vec3 mieScatter = uSunScatterColor * mix(vec3(1.0), sunTransmittance * 1.48, 0.35)
+    * (phaseM * 0.62 + wideSunHalo * 0.28 * mieOptical)
     * horizonMieBoost * uMieStrength;
 
   // Fade Mie glow softly below horizon so lower hemisphere stays grounded
@@ -554,11 +579,11 @@ void main() {
   // 2. Glowing Sun Disk & Golden Corona (or Moon at Night)
   if (uSunDiskStrength > 0.001) {
     float sunVisibility = smoothstep(-0.045, 0.015, dir.y);
-    // Crisp limb-darkened solar disk
+    // Crisp limb-darkened solar disk + blazing golden corona (Adreno-safe pow guard)
     float diskCore = smoothstep(0.99945, 0.99988, cosTheta);
-    float innerCorona = pow(max(cosTheta, 0.0), 480.0) * 2.2;
-    float outerCorona = pow(max(cosTheta, 0.0), 48.0) * 0.48;
-    float sunRadiance = (diskCore * 14.0 + innerCorona + outerCorona) * uSunDiskStrength * sunVisibility;
+    float innerCorona = (posCos > 0.001 ? pow(max(posCos, 1e-5), 420.0) : 0.0) * 2.5;
+    float outerCorona = (posCos > 0.001 ? pow(max(posCos, 1e-5), 42.0) : 0.0) * 0.56;
+    float sunRadiance = (diskCore * 14.5 + innerCorona + outerCorona) * uSunDiskStrength * sunVisibility;
     // Clamp extreme HDR spike in PMREM pass to keep glass/wet-street reflections crisp without fireflies
     float peakLimit = mix(18.0, 4.2, uIsEnvPass);
     skyCol += min(uSunDiskColor * sunRadiance, vec3(peakLimit));
@@ -588,7 +613,7 @@ void main() {
     const float CLOUD_ALT_KM = 2.4;
     float rY = R_EARTH_KM * dir.y;
     float cloudTerm = 2.0 * R_EARTH_KM * CLOUD_ALT_KM + CLOUD_ALT_KM * CLOUD_ALT_KM;
-    float shellDistKm = cloudTerm / (sqrt(rY * rY + cloudTerm) + rY);
+    float shellDistKm = cloudTerm / max(sqrt(max(rY * rY + cloudTerm, 0.0)) + rY, 1e-5);
     vec2 cloudWorldKm = dir.xz * shellDistKm;
 
     vec2 playerParallax = uPlayerXZ * 0.000014;
@@ -608,24 +633,30 @@ void main() {
     float dSunFar = sampleCumulusCoarse(cloudUV + sunStep * 1.85, uCloudCoverage, uCloudSoftness);
     float opticalDepthSun = dSunNear * 1.45 + dSunFar * 1.15;
 
-    // Beer-Powder volumetric scattering approximation
-    float transmittance = exp(-opticalDepthSun * 1.35);
-    float powder = 1.0 - exp(-density * 2.4);
-    float directLight = transmittance * mix(1.0, powder * 1.45, 0.52);
+    // Dual-octave Beer-Lambert multi-scattering + powder sugar volumetric shading
+    float primaryTrans = exp(-opticalDepthSun * 1.55);
+    float multiScatter = exp(-opticalDepthSun * 0.42) * 0.34;
+    float transmittance = max(primaryTrans, multiScatter);
+    float powder = 1.0 - exp(-density * 2.65);
+    float directLight = clamp(transmittance * mix(1.0, powder * 1.55, 0.58), 0.0, 1.0);
 
-    // Forward-scattering silver lining near sun/moon
+    // Dual-lobe forward scattering + fiery golden backlit cloud rims around sun
     float cloudPhase = mix(
-      henyeyGreenstein(cosTheta, 0.62),
+      henyeyGreenstein(cosTheta, 0.72),
       henyeyGreenstein(cosTheta, -0.25),
-      0.22
+      0.18
     );
-    float silverLining = clamp(cloudPhase * 0.85, 0.0, 2.2) * (1.0 - density * 0.55) * transmittance;
+    float edgeThinness = smoothstep(0.02, 0.38, density) * (1.0 - smoothstep(0.42, 0.96, density) * 0.72);
+    float silverLining = clamp(cloudPhase * 0.95, 0.0, 2.8) * edgeThinness * (0.28 + 0.72 * primaryTrans);
+    float backlitRim = posCos6 * edgeThinness * (0.35 + 0.65 * transmittance);
 
-    // Under-lit belly color (fiery Manhattanhenge sunset underneath, or warm NYC city glow at night!)
-    float underLitMask = smoothstep(0.02, 0.52, max(0.0, 1.0 - dir.y)) * (0.45 + 0.55 * density);
-    vec3 cloudColor = mix(uCloudShadowColor, uCloudLitColor, clamp(directLight * 1.15, 0.0, 1.0));
-    cloudColor += uCloudLitColor * silverLining * 0.85;
-    cloudColor += uCloudUnderGlowColor * uCloudUnderGlowStrength * underLitMask * (0.35 + 0.65 * (1.0 - directLight));
+    // Sculptural shadow-to-lit contrast + backlit golden rims + sunset/NYC under-lit belly glow
+    float underLitMask = smoothstep(0.02, 0.52, oneMinusElev) * (0.45 + 0.55 * density);
+    float litContrast = smoothstep(0.06, 0.92, directLight * 1.18);
+    vec3 rimColor = mix(uCloudLitColor, uSunScatterColor, 0.55);
+    vec3 cloudColor = mix(uCloudShadowColor, uCloudLitColor, litContrast);
+    cloudColor += rimColor * (silverLining * 0.92 + backlitRim * 0.52 * uSunDiskStrength);
+    cloudColor += uCloudUnderGlowColor * uCloudUnderGlowStrength * underLitMask * (0.32 + 0.68 * (1.0 - litContrast));
 
     // Blend distant clouds softly into atmospheric horizon haze
     float aerialMix = 1.0 - smoothstep(0.025, 0.24, dir.y);
@@ -640,9 +671,9 @@ void main() {
       vec2 stretchedUV = vec2(cirrusUV.x * 1.85, cirrusUV.y * 0.62);
       float cNoise = fbm3(stretchedUV + vec2(fbm3(stretchedUV * 1.6) * 0.45));
       float cirrus = smoothstep(0.56, 0.84, cNoise) * uCloudCirrusStrength * horizonCloudFade;
-      vec3 cirrusCol = mix(uCloudLitColor, uSunScatterColor, 0.42) * (0.95 + 0.55 * pow(max(cosTheta, 0.0), 6.0));
+      vec3 cirrusCol = mix(uCloudLitColor, uSunScatterColor, 0.48) * (0.95 + 0.68 * posCos6);
       float cirrusVis = cirrus * (1.0 - cloudAlpha);
-      skyCol = mix(skyCol, cirrusCol, clamp(cirrusVis * 0.72, 0.0, 0.75));
+      skyCol = mix(skyCol, cirrusCol, clamp(cirrusVis * 0.74, 0.0, 0.78));
       cloudAlpha = clamp(cloudAlpha + cirrusVis * 0.45, 0.0, 1.0);
     }
 
@@ -757,7 +788,7 @@ export class SkyAndAtmosphere {
 
   private readonly lightingState: LightingState;
 
-  // Pre-allocated scratch vectors for zero-allocation per-frame texel-snapped shadow updates
+  // Pre-allocated scratch math objects for zero-allocation per-frame shadow snapping & sun projection
   private readonly _lightDir = new THREE.Vector3(0, 1, 0);
   private readonly _lightRight = new THREE.Vector3(1, 0, 0);
   private readonly _lightUp = new THREE.Vector3(0, 0, 1);
@@ -765,6 +796,9 @@ export class SkyAndAtmosphere {
   private readonly _altUp = new THREE.Vector3(0, 0, 1);
   private readonly _snappedTarget = new THREE.Vector3();
   private readonly _lastPlayerPos = new THREE.Vector3();
+  private readonly _projViewMatrix = new THREE.Matrix4();
+  private readonly _projViewDir = new THREE.Vector3();
+  private readonly _projClipPos = new THREE.Vector4();
 
   private elapsedTime = 0;
 
@@ -787,30 +821,30 @@ export class SkyAndAtmosphere {
       uSunDir: { value: new THREE.Vector3(-0.85, 0.2, -0.48).normalize() },
       uTime: { value: 0 },
       uPlayerXZ: { value: new THREE.Vector2(0, 0) },
-      uZenithColor: { value: new THREE.Color(0x1a2a64) },
-      uMidSkyColor: { value: new THREE.Color(0x4b6ba8) },
-      uHorizonColor: { value: new THREE.Color(0xd49164) },
-      uAntiSolarColor: { value: new THREE.Color(0x8f5f7e) },
-      uSunScatterColor: { value: new THREE.Color(0xff9d47) },
-      uSunDiskColor: { value: new THREE.Color(0xfff0d0) },
-      uGroundBounceColor: { value: new THREE.Color(0x3b2c25) },
-      uUrbanGlowColor: { value: new THREE.Color(0xeb8d3f) },
-      uUrbanGlowAccentColor: { value: new THREE.Color(0xd96b43) },
-      uUrbanGlowStrength: { value: 0.44 },
-      uUrbanGlowFalloff: { value: 10.5 },
-      uRayleighStrength: { value: 1.15 },
-      uMieStrength: { value: 1.35 },
-      uMieG: { value: 0.79 },
+      uZenithColor: { value: new THREE.Color(0x12194a) },
+      uMidSkyColor: { value: new THREE.Color(0x345294) },
+      uHorizonColor: { value: new THREE.Color(0xde9355) },
+      uAntiSolarColor: { value: new THREE.Color(0x7d4c78) },
+      uSunScatterColor: { value: new THREE.Color(0xff8e36) },
+      uSunDiskColor: { value: new THREE.Color(0xfff4d6) },
+      uGroundBounceColor: { value: new THREE.Color(0x221a1f) },
+      uUrbanGlowColor: { value: new THREE.Color(0xf08834) },
+      uUrbanGlowAccentColor: { value: new THREE.Color(0xd45b42) },
+      uUrbanGlowStrength: { value: 0.48 },
+      uUrbanGlowFalloff: { value: 11.5 },
+      uRayleighStrength: { value: 1.28 },
+      uMieStrength: { value: 1.58 },
+      uMieG: { value: 0.81 },
       uSunDiskStrength: { value: 1.0 },
       uMoonStrength: { value: 0.0 },
-      uStarIntensity: { value: 0.08 },
-      uCloudCoverage: { value: 0.46 },
-      uCloudSoftness: { value: 0.24 },
-      uCloudLitColor: { value: new THREE.Color(0xffad58) },
-      uCloudShadowColor: { value: new THREE.Color(0x4d4368) },
-      uCloudUnderGlowColor: { value: new THREE.Color(0xff8038) },
-      uCloudUnderGlowStrength: { value: 0.55 },
-      uCloudCirrusStrength: { value: 0.42 },
+      uStarIntensity: { value: 0.1 },
+      uCloudCoverage: { value: 0.48 },
+      uCloudSoftness: { value: 0.16 },
+      uCloudLitColor: { value: new THREE.Color(0xffb45c) },
+      uCloudShadowColor: { value: new THREE.Color(0x2a2748) },
+      uCloudUnderGlowColor: { value: new THREE.Color(0xff6e2b) },
+      uCloudUnderGlowStrength: { value: 0.68 },
+      uCloudCirrusStrength: { value: 0.48 },
       uCloudWindSpeed: { value: new THREE.Vector2(0.0085, 0.0038) },
     };
 
@@ -863,7 +897,7 @@ export class SkyAndAtmosphere {
     this.pmremScene.add(this.pmremSkyMesh);
 
     // 3. Directional Sun / Moon Light with Texel-Snapped Shadows (dynamically resizable via setShadowBudget)
-    this.sunLight = new THREE.DirectionalLight(0xffae57, 3.35);
+    this.sunLight = new THREE.DirectionalLight(0xff9d42, 4.4);
     this.sunLight.name = 'ManhattanSunMoonLight';
     this.sunLight.castShadow = this.shadowsEnabled;
     this.sunLight.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
@@ -873,27 +907,27 @@ export class SkyAndAtmosphere {
     this.sunLight.shadow.camera.bottom = -this.shadowFrustumExtent;
     this.sunLight.shadow.camera.near = SHADOW_CAMERA_NEAR;
     this.sunLight.shadow.camera.far = SHADOW_CAMERA_FAR;
-    this.sunLight.shadow.bias = -0.00025;
-    this.sunLight.shadow.normalBias = 0.16;
+    this.sunLight.shadow.bias = DEFAULT_SHADOW_BIAS;
+    this.sunLight.shadow.normalBias = DEFAULT_SHADOW_NORMAL_BIAS;
     this.sunLight.shadow.camera.updateProjectionMatrix();
 
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Hemisphere Sky / Urban Canyon Bounce Light
-    this.hemiLight = new THREE.HemisphereLight(0x6d84cc, 0x4f3829, 0.78);
+    // Hemisphere Sky / Urban Canyon Bounce Light (high-contrast Insomniac cool shadow fill)
+    this.hemiLight = new THREE.HemisphereLight(0x3b67a8, 0x16141c, 0.62);
     this.hemiLight.name = 'ManhattanHemisphereLight';
     this.scene.add(this.hemiLight);
 
     // Subtle Warm Midtown City Bounce Fill Light (shadowless 3-point architectural modeling)
-    this.cityBounceLight = new THREE.DirectionalLight(0xff934a, 0.42);
+    this.cityBounceLight = new THREE.DirectionalLight(0xe87a34, 0.26);
     this.cityBounceLight.name = 'MidtownCityBounceLight';
     this.cityBounceLight.castShadow = false;
     this.cityBounceLight.position.set(76, 28, 58);
     this.scene.add(this.cityBounceLight);
 
     // Aerial Perspective Exponential Fog (tuned for 15km Manhattan skyline)
-    this.fog = new THREE.FogExp2(0xd49164, 0.000092);
+    this.fog = new THREE.FogExp2(0xde9355, 0.000086);
     this.scene.fog = this.fog;
 
     // Reusable LightingState object (mutated in-place on preset changes)
@@ -901,12 +935,12 @@ export class SkyAndAtmosphere {
       preset: 'golden-hour',
       sunDirection: new THREE.Vector3(),
       sunColor: new THREE.Color(),
-      sunIntensity: 3.35,
+      sunIntensity: 4.4,
       ambientColor: new THREE.Color(),
       fogColor: new THREE.Color(),
-      fogDensity: 0.000092,
+      fogDensity: 0.000086,
       wetness: 0.18,
-      nightEmissive: 0.35,
+      nightEmissive: 0.38,
     };
 
     // Initialize default iconic Manhattanhenge Golden Hour preset & bake initial PMREM
@@ -1047,10 +1081,12 @@ export class SkyAndAtmosphere {
     }
 
     if (mapSizeChanged || extentChanged) {
-      // Keep normalBias scaled with world-space shadow texel size to prevent acne/peter-panning
+      // Keep shadow biases razor-crisp and proportional to world-space shadow texel size
+      // (calibrated to bias=-0.0003, normalBias=0.045 at 2048px / 175m extent -> zero acne, zero peter-panning)
+      this.sunLight.shadow.bias = DEFAULT_SHADOW_BIAS;
       this.sunLight.shadow.normalBias = Math.max(
-        0.1,
-        Math.min(0.32, this.shadowTexelWorldSize * 0.63)
+        0.032,
+        Math.min(0.11, this.shadowTexelWorldSize * SHADOW_NORMAL_BIAS_PER_TEXEL)
       );
     }
 
@@ -1066,6 +1102,76 @@ export class SkyAndAtmosphere {
 
   public getLightingState(): LightingState {
     return this.lightingState;
+  }
+
+  /**
+   * Projects the infinite directional sun vector into screen-space UV [0..1] coordinates
+   * with smooth visibility falloff (0..1) for real-time Volumetric Manhattanhenge God-Rays.
+   * Zero per-frame allocations; safe for perspective, orthographic, and off-axis WebXR cameras.
+   */
+  public projectSunToScreen(
+    camera: THREE.Camera,
+    out: { x: number; y: number; visible: number }
+  ): void {
+    const sunDiskStrength = this.sharedUniforms.uSunDiskStrength.value;
+    if (sunDiskStrength <= 0.001) {
+      out.x = 0.5;
+      out.y = 0.5;
+      out.visible = 0;
+      return;
+    }
+
+    camera.updateWorldMatrix(true, false);
+    this._projViewMatrix.copy(camera.matrixWorld).invert();
+    // Transform infinite sun direction into camera view space (camera looks down -Z)
+    this._projViewDir.copy(this._lightDir).transformDirection(this._projViewMatrix);
+
+    const forwardDot = -this._projViewDir.z;
+    if (!Number.isFinite(forwardDot) || forwardDot <= 0.02) {
+      out.x = 0.5;
+      out.y = 0.5;
+      out.visible = 0;
+      return;
+    }
+
+    // Project distant point along view-space sun ray (exact infinite UV for Perspective & safe for Ortho)
+    this._projClipPos
+      .set(
+        this._projViewDir.x * 1000,
+        this._projViewDir.y * 1000,
+        this._projViewDir.z * 1000,
+        1
+      )
+      .applyMatrix4(camera.projectionMatrix);
+
+    const cw = this._projClipPos.w;
+    if (!Number.isFinite(cw) || cw <= 1e-5) {
+      out.x = 0.5;
+      out.y = 0.5;
+      out.visible = 0;
+      return;
+    }
+
+    const u = (this._projClipPos.x / cw) * 0.5 + 0.5;
+    const v = (this._projClipPos.y / cw) * 0.5 + 0.5;
+    if (!Number.isFinite(u) || !Number.isFinite(v)) {
+      out.x = 0.5;
+      out.y = 0.5;
+      out.visible = 0;
+      return;
+    }
+
+    // Smoothly fade rays before sun leaves forward hemisphere or moves far outside screen border
+    const facingFade = smoothstep(0.08, 0.38, forwardDot);
+    const offX = u < 0 ? -u : u > 1 ? u - 1 : 0;
+    const offY = v < 0 ? -v : v > 1 ? v - 1 : 0;
+    const offDist = Math.hypot(offX, offY);
+    const edgeFade = 1 - smoothstep(0.0, 0.55, offDist);
+    const elevFade = smoothstep(-0.02, 0.06, this._lightDir.y);
+
+    out.x = Math.max(-1.0, Math.min(2.0, u));
+    out.y = Math.max(-1.0, Math.min(2.0, v));
+    out.visible = Math.max(0, Math.min(1, facingFade * edgeFade * elevFade * sunDiskStrength));
   }
 
   public update(playerPos: THREE.Vector3, dt: number): void {

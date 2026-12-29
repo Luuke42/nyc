@@ -27,6 +27,7 @@ import { TerrainAndCoast } from './world/terrainAndCoast';
 import { SkylineHorizon } from './world/skylineHorizon';
 import { TileStreamManager } from './world/tileStreamManager';
 import { LandmarkManager } from './world/landmarkManager';
+import { SketchfabCityProps } from './world/sketchfabCityProps';
 import { FoliageAndPropsInstancer } from './world/foliageAndPropsInstancer';
 import { TimesSquareNeonSystem } from './world/timesSquareNeon';
 import { WebAnchorFinder } from './physics/webAnchorFinder';
@@ -197,6 +198,7 @@ async function bootstrap(): Promise<void> {
   });
 
   const landmarks = new LandmarkManager(scene, terrain, streamer);
+  const sketchfabProps = new SketchfabCityProps(scene, terrain, streamer);
 
   // 5. Audio, Physics, 100% Procedural IK Animator & Web-Line Renderer
   const sound = new SoundEngine();
@@ -261,6 +263,7 @@ async function bootstrap(): Promise<void> {
     );
     skyline.setLowPolyMode(profile.tier === 'quest3s-mobile');
     landmarks.setDrawDistance(profile.landmarkDrawDistanceM);
+    sketchfabProps.setBudget(profile.tier === 'quest3s-mobile');
     foliageProps.setBudget(
       profile.maxTrees,
       profile.maxWaterTowers,
@@ -484,6 +487,7 @@ async function bootstrap(): Promise<void> {
       heroAnimator.dispose();
       webLines.dispose();
       landmarks.dispose();
+      sketchfabProps.dispose();
       streamer.dispose();
       foliageProps.dispose();
       timesSquareNeon.dispose();
@@ -526,11 +530,12 @@ async function bootstrap(): Promise<void> {
   const trafficLoadPromise = traffic.init();
   const livingLoadPromise = livingCity.init();
   const landmarksLoadPromise = landmarks.loadAllPriority(heroController.state.position);
+  const sketchfabLoadPromise = sketchfabProps.init();
 
-  // Await Hero + essential props quickly; landmarks & vehicles stream seamlessly as they arrive
+  // Await Hero + essential props quickly; landmarks, cranes, subways & vehicles stream seamlessly as they arrive
   await Promise.all([heroLoadPromise, propsLoadPromise]);
   if (disposed) return;
-  void Promise.all([trafficLoadPromise, livingLoadPromise, landmarksLoadPromise]).then(() => {
+  void Promise.all([trafficLoadPromise, livingLoadPromise, landmarksLoadPromise, sketchfabLoadPromise]).then(() => {
     if (!disposed) {
       streetsDirty = true;
     }
@@ -548,12 +553,13 @@ async function bootstrap(): Promise<void> {
   const leftHandWorld = new THREE.Vector3();
   const rightHandWorld = new THREE.Vector3();
   const camWorldPos = new THREE.Vector3();
+  const sunScreenProj = { x: 0.5, y: 0.5, visible: 0 };
 
   lastTimeMs = performance.now();
 
   // 9. Expose Automation / Robot-Swinger Debug API
   window.__SUPER_HERO_NYC__ = {
-    version: '1.0.0',
+    version: '2.0.0',
     isReady: () => worldReady && streamer.getLoadedTileCount() > 0,
     startNow: () => {
       playing = true;
@@ -801,6 +807,7 @@ async function bootstrap(): Promise<void> {
     water.update(elapsedSec, lighting, camWorldPos);
     skyline.update(st.position, activeProfile.skylineDetailCutoutM, lighting);
     landmarks.update(elapsedSec, lighting, st.position);
+    sketchfabProps.update(elapsedSec, lighting, st.position);
     foliageProps.update(elapsedSec, lighting);
     timesSquareNeon.update(elapsedSec, lighting, st.position);
     traffic.update(dt, st.position, lighting);
@@ -825,7 +832,17 @@ async function bootstrap(): Promise<void> {
       minimap.update(st, cameraSystem.yaw, lastDistrict);
     }
 
-    // Render Frame (HDR Bloom + Speed-FX on PC; Direct Stereo Swapchain on Quest 3S / WebXR!)
+    // Project Sun into Screen Space for Real-Time Volumetric Manhattanhenge God-Rays!
+    sky.projectSunToScreen(cameraSystem.camera, sunScreenProj);
+    const shaftBoost = currentTimePreset === 'golden-hour' ? 1.15 : currentTimePreset === 'dawn' ? 0.95 : currentTimePreset === 'midday' ? 0.55 : 0.0;
+    post.setSunScreenPosition(
+      sunScreenProj.x,
+      sunScreenProj.y,
+      sunScreenProj.visible * shaftBoost,
+      lighting.sunColor
+    );
+
+    // Render Frame (PS5 GTAO + Volumetric Sun-Shafts + HDR Bloom + CAS on PC; Direct Stereo Swapchain on Quest 3S!)
     const vrVignette =
       cameraSystem.mode === 'vr'
         ? webxr.getComfortVignetteAmount(st.speed, st.gForce)

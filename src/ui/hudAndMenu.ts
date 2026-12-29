@@ -21,7 +21,7 @@ export interface HudCallbacks {
   onMenuOpenChange?: (open: boolean) => void;
 }
 
-const APP_VERSION = 'v1.0.0';
+const APP_VERSION = 'v2.0.0';
 
 const CAMERA_LABELS: Record<CameraMode, string> = {
   'third-person': '3RD',

@@ -329,6 +329,121 @@ class GeometryAccumulator {
   }
 
   /**
+   * Adds a quad with a smooth vertical vertex-color gradient:
+   * bottom vertices (0, 1) get (botR, botG, botB) and top vertices (2, 3) get (topR, topG, topB).
+   */
+  public addGradientQuad(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    x3: number,
+    y3: number,
+    z3: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    u0: number,
+    v0: number,
+    u1: number,
+    v1: number,
+    u2: number,
+    v2: number,
+    u3: number,
+    v3: number,
+    botR: number,
+    botG: number,
+    botB: number,
+    topR: number,
+    topG: number,
+    topB: number
+  ): void {
+    this.ensureVerts(4);
+    this.ensureIndices(6);
+    const base = this.vertCount;
+    this.vertCount = base + 4;
+
+    let p3 = base * 3;
+    let p2 = base * 2;
+
+    this.pos[p3] = x0;
+    this.pos[p3 + 1] = y0;
+    this.pos[p3 + 2] = z0;
+    this.norm[p3] = nx;
+    this.norm[p3 + 1] = ny;
+    this.norm[p3 + 2] = nz;
+    this.uv[p2] = u0;
+    this.uv[p2 + 1] = v0;
+    if (this.col) {
+      this.col[p3] = botR;
+      this.col[p3 + 1] = botG;
+      this.col[p3 + 2] = botB;
+    }
+
+    p3 += 3;
+    p2 += 2;
+    this.pos[p3] = x1;
+    this.pos[p3 + 1] = y1;
+    this.pos[p3 + 2] = z1;
+    this.norm[p3] = nx;
+    this.norm[p3 + 1] = ny;
+    this.norm[p3 + 2] = nz;
+    this.uv[p2] = u1;
+    this.uv[p2 + 1] = v1;
+    if (this.col) {
+      this.col[p3] = botR;
+      this.col[p3 + 1] = botG;
+      this.col[p3 + 2] = botB;
+    }
+
+    p3 += 3;
+    p2 += 2;
+    this.pos[p3] = x2;
+    this.pos[p3 + 1] = y2;
+    this.pos[p3 + 2] = z2;
+    this.norm[p3] = nx;
+    this.norm[p3 + 1] = ny;
+    this.norm[p3 + 2] = nz;
+    this.uv[p2] = u2;
+    this.uv[p2 + 1] = v2;
+    if (this.col) {
+      this.col[p3] = topR;
+      this.col[p3 + 1] = topG;
+      this.col[p3 + 2] = topB;
+    }
+
+    p3 += 3;
+    p2 += 2;
+    this.pos[p3] = x3;
+    this.pos[p3 + 1] = y3;
+    this.pos[p3 + 2] = z3;
+    this.norm[p3] = nx;
+    this.norm[p3 + 1] = ny;
+    this.norm[p3 + 2] = nz;
+    this.uv[p2] = u3;
+    this.uv[p2 + 1] = v3;
+    if (this.col) {
+      this.col[p3] = topR;
+      this.col[p3 + 1] = topG;
+      this.col[p3 + 2] = topB;
+    }
+
+    const ii = this.indexCount;
+    this.idx[ii] = base;
+    this.idx[ii + 1] = base + 1;
+    this.idx[ii + 2] = base + 2;
+    this.idx[ii + 3] = base;
+    this.idx[ii + 4] = base + 2;
+    this.idx[ii + 5] = base + 3;
+    this.indexCount = ii + 6;
+  }
+
+  /**
    * Adds an oriented architectural prism rotated around Y by rotY.
    * Local +X = (cosR, 0, -sinR), local +Z = (sinR, 0, cosR) (right-handed).
    */
@@ -341,7 +456,16 @@ class GeometryAccumulator {
     depth: number,
     rotY: number,
     uvScale: number,
-    includeBottom = false
+    includeBottom = false,
+    botR = 1,
+    botG = 1,
+    botB = 1,
+    topR = botR,
+    topG = botG,
+    topB = botB,
+    capR = topR,
+    capG = topG,
+    capB = topB
   ): void {
     const hw = width * 0.5;
     const hd = depth * 0.5;
@@ -365,40 +489,44 @@ class GeometryAccumulator {
     const vH = h * uvScale;
 
     // +Z face
-    this.addQuad(
+    this.addGradientQuad(
       xNP, y0, zNP,
       xPP, y0, zPP,
       xPP, y1, zPP,
       xNP, y1, zNP,
       sinR, 0, cosR,
-      0, 0, uW, 0, uW, vH, 0, vH
+      0, 0, uW, 0, uW, vH, 0, vH,
+      botR, botG, botB, topR, topG, topB
     );
     // -Z face
-    this.addQuad(
+    this.addGradientQuad(
       xPN, y0, zPN,
       xNN, y0, zNN,
       xNN, y1, zNN,
       xPN, y1, zPN,
       -sinR, 0, -cosR,
-      0, 0, uW, 0, uW, vH, 0, vH
+      0, 0, uW, 0, uW, vH, 0, vH,
+      botR, botG, botB, topR, topG, topB
     );
     // +X face
-    this.addQuad(
+    this.addGradientQuad(
       xPP, y0, zPP,
       xPN, y0, zPN,
       xPN, y1, zPN,
       xPP, y1, zPP,
       cosR, 0, -sinR,
-      0, 0, uD, 0, uD, vH, 0, vH
+      0, 0, uD, 0, uD, vH, 0, vH,
+      botR, botG, botB, topR, topG, topB
     );
     // -X face
-    this.addQuad(
+    this.addGradientQuad(
       xNN, y0, zNN,
       xNP, y0, zNP,
       xNP, y1, zNP,
       xNN, y1, zNN,
       -cosR, 0, sinR,
-      0, 0, uD, 0, uD, vH, 0, vH
+      0, 0, uD, 0, uD, vH, 0, vH,
+      botR, botG, botB, topR, topG, topB
     );
     // +Y top cap
     this.addQuad(
@@ -407,7 +535,8 @@ class GeometryAccumulator {
       xPN, y1, zPN,
       xNN, y1, zNN,
       0, 1, 0,
-      0, 0, uW, 0, uW, uD, 0, uD
+      0, 0, uW, 0, uW, uD, 0, uD,
+      capR, capG, capB
     );
     if (includeBottom) {
       this.addQuad(
@@ -416,7 +545,8 @@ class GeometryAccumulator {
         xPP, y0, zPP,
         xNP, y0, zNP,
         0, -1, 0,
-        0, 0, uW, 0, uW, uD, 0, uD
+        0, 0, uW, 0, uW, uD, 0, uD,
+        botR * 0.76, botG * 0.76, botB * 0.76
       );
     }
   }
@@ -436,7 +566,13 @@ class GeometryAccumulator {
     capBottom: boolean,
     capTop: boolean,
     uvScale: number,
-    vOffset = 0
+    vOffset = 0,
+    botR = 1,
+    botG = 1,
+    botB = 1,
+    topR = botR,
+    topG = botG,
+    topB = botB
   ): void {
     const h = y1 - y0;
     if (h <= 1e-4 || (r0 <= 1e-4 && r1 <= 1e-4)) return;
@@ -461,8 +597,8 @@ class GeometryAccumulator {
       const nx = cosA * nRad;
       const nz = sinA * nRad;
       const u = t * circU;
-      this.addVertex(cx + cosA * r0, y0, cz + sinA * r0, nx, nUp, nz, u, v0);
-      this.addVertex(cx + cosA * r1, y1, cz + sinA * r1, nx, nUp, nz, u, v1);
+      this.addVertex(cx + cosA * r0, y0, cz + sinA * r0, nx, nUp, nz, u, v0, botR, botG, botB);
+      this.addVertex(cx + cosA * r1, y1, cz + sinA * r1, nx, nUp, nz, u, v1, topR, topG, topB);
     }
 
     for (let i = 0; i < segs; i++) {
@@ -475,7 +611,7 @@ class GeometryAccumulator {
     }
 
     if (capTop && r1 > 1e-4) {
-      const centerIdx = this.addVertex(cx, y1, cz, 0, 1, 0, 0.5, 0.5);
+      const centerIdx = this.addVertex(cx, y1, cz, 0, 1, 0, 0.5, 0.5, topR, topG, topB);
       const rimStart = this.vertCount;
       for (let i = 0; i < segs; i++) {
         const ang = (i / segs) * Math.PI * 2;
@@ -489,7 +625,10 @@ class GeometryAccumulator {
           1,
           0,
           0.5 + cosA * 0.5,
-          0.5 + sinA * 0.5
+          0.5 + sinA * 0.5,
+          topR,
+          topG,
+          topB
         );
       }
       for (let i = 0; i < segs; i++) {
@@ -500,7 +639,10 @@ class GeometryAccumulator {
     }
 
     if (capBottom && r0 > 1e-4) {
-      const centerIdx = this.addVertex(cx, y0, cz, 0, -1, 0, 0.5, 0.5);
+      const bCapR = botR * 0.82;
+      const bCapG = botG * 0.82;
+      const bCapB = botB * 0.82;
+      const centerIdx = this.addVertex(cx, y0, cz, 0, -1, 0, 0.5, 0.5, bCapR, bCapG, bCapB);
       const rimStart = this.vertCount;
       for (let i = 0; i < segs; i++) {
         const ang = (i / segs) * Math.PI * 2;
@@ -514,7 +656,10 @@ class GeometryAccumulator {
           -1,
           0,
           0.5 + cosA * 0.5,
-          0.5 + sinA * 0.5
+          0.5 + sinA * 0.5,
+          bCapR,
+          bCapG,
+          bCapB
         );
       }
       for (let i = 0; i < segs; i++) {
@@ -917,12 +1062,419 @@ function boxInsideRing(
 }
 
 // ============================================================================
+// PS5 Per-Building Architectural Tint Palette & Baked Street-Canyon Height-AO
+// ============================================================================
+
+const STREET_AO_BASE = 0.52;
+const STREET_AO_PODIUM_TOP = 0.78;
+const STREET_AO_FULL_HEIGHT_M = 26.0;
+const RECESS_AO_UNDER_LIP = 0.72;
+
+// Pre-War carved sandstone cornice UV band in `pbrArchitectureAtlas.ts` (style 0, 0% glass mask)
+const PREWAR_DENTIL_V0 = 0.967;
+const PREWAR_CORNICE_V0 = 0.976;
+const PREWAR_CORNICE_V1 = 0.998;
+
+interface BuildingPalette {
+  facadeR: number;
+  facadeG: number;
+  facadeB: number;
+  podiumR: number;
+  podiumG: number;
+  podiumB: number;
+  corniceR: number;
+  corniceG: number;
+  corniceB: number;
+  useSandstoneCornice: boolean;
+  roofDeckR: number;
+  roofDeckG: number;
+  roofDeckB: number;
+  parapetR: number;
+  parapetG: number;
+  parapetB: number;
+  pentWallR: number;
+  pentWallG: number;
+  pentWallB: number;
+  louverR: number;
+  louverG: number;
+  louverB: number;
+  louverTopR: number;
+  louverTopG: number;
+  louverTopB: number;
+}
+
+// Pre-allocated zero-GC scratch containers used inside synchronous compileBuilding()
+const _palette: BuildingPalette = {
+  facadeR: 1,
+  facadeG: 1,
+  facadeB: 1,
+  podiumR: 1,
+  podiumG: 1,
+  podiumB: 1,
+  corniceR: 1,
+  corniceG: 1,
+  corniceB: 1,
+  useSandstoneCornice: false,
+  roofDeckR: 0.72,
+  roofDeckG: 0.72,
+  roofDeckB: 0.74,
+  parapetR: 1,
+  parapetG: 1,
+  parapetB: 1,
+  pentWallR: 0.96,
+  pentWallG: 0.96,
+  pentWallB: 0.96,
+  louverR: 0.82,
+  louverG: 0.84,
+  louverB: 0.88,
+  louverTopR: 0.62,
+  louverTopG: 0.64,
+  louverTopB: 0.68,
+};
+
+const _splitY = new Float32Array(6);
+const _splitAO = new Float32Array(6);
+
+/**
+ * Deterministic NYC architectural tint palette keyed to real NYC `b.id` + `b.style` + `b.year`.
+ * Linear-space RGB multipliers calibrated against `pbrArchitectureAtlas.ts` base albedos so
+ * adjacent Manhattan buildings display authentic brownstone, crimson-brick, buff sandstone,
+ * cast-iron, cream/buff Indiana limestone, grey granite, and steel-blue/silver-cyan/bronze/slate
+ * curtain-wall glass variety with zero flat repetition and energy-conserving luminance.
+ */
+function computeBuildingPalette(b: BuildingRecord, styleIdx: number, out: BuildingPalette): void {
+  const year = b.year > 1700 && b.year < 2100 ? b.year : 1925 + (b.id % 80);
+  const seed =
+    (Math.imul(b.id | 0, 2654435761) ^
+      Math.imul(year, 2246822519) ^
+      Math.imul(styleIdx + 1, 3266489917)) >>>
+    0;
+
+  const hSwatch = hashFloat(seed ^ 0x1a2b3c4d);
+  const hTemp = hashFloat(seed ^ 0x5e6f7a8b) - 0.5; // [-0.5, 0.5] warm/cool micro-shift
+  const hLuma = hashFloat(seed ^ 0x9c0d1e2f) - 0.5; // [-0.5, 0.5] subtle weathering luma shift
+  const hRoof = hashFloat(seed ^ 0x3f4e5d6c);
+  const hLouver = hashFloat(seed ^ 0x7b8a9901);
+
+  let fr = 1.0;
+  let fg = 1.0;
+  let fb = 1.0;
+  let useSandstoneCornice = false;
+
+  if (styleIdx === 0) {
+    // Style 0: Pre-War Brick, Brownstone, Buff Sandstone & Cast-Iron (< 1920)
+    // Era-aware weighting: pre-1895 skews more cast-iron & brownstone; post-1895 skews buff sandstone & brick
+    const eraShift = year <= 1895 ? -0.10 : year >= 1905 ? 0.08 : 0.0;
+    const p = clamp(hSwatch + eraShift, 0.0, 0.999);
+    if (p < 0.24) {
+      // Warm Manhattan brownstone (#b89c8a feel over terracotta brick & sandstone trim)
+      fr = 0.88;
+      fg = 0.93;
+      fb = 0.86;
+      useSandstoneCornice = true;
+    } else if (p < 0.48) {
+      // Weathered muted crimson-brick (#a67c72 feel)
+      fr = 1.04;
+      fg = 0.74;
+      fb = 0.68;
+      useSandstoneCornice = hLouver > 0.35;
+    } else if (p < 0.68) {
+      // Buff sandstone / ochre pre-war masonry (#c2b49b feel)
+      fr = 1.08;
+      fg = 1.18;
+      fb = 0.98;
+      useSandstoneCornice = true;
+    } else if (p < 0.82) {
+      // Dark charcoal cast-iron / SoHo loft (#7a7d84 feel)
+      fr = 0.58;
+      fg = 0.70;
+      fb = 0.82;
+      useSandstoneCornice = false;
+    } else if (p < 0.92) {
+      // Warm aged Greenwich/Chelsea terracotta brick
+      fr = 1.06;
+      fg = 0.89;
+      fb = 0.76;
+      useSandstoneCornice = true;
+    } else {
+      // Deep chocolate-umber Hudson Valley brownstone
+      fr = 0.72;
+      fg = 0.67;
+      fb = 0.59;
+      useSandstoneCornice = false;
+    }
+  } else if (styleIdx === 1) {
+    // Style 1: Art Deco Limestone & Terracotta (1920-1949)
+    const eraShift = year < 1930 ? -0.06 : 0.05;
+    const p = clamp(hSwatch + eraShift, 0.0, 0.999);
+    if (p < 0.28) {
+      // Warm cream Indiana limestone
+      fr = 1.08;
+      fg = 1.04;
+      fb = 0.94;
+    } else if (p < 0.54) {
+      // Pale buff stone
+      fr = 1.01;
+      fg = 0.99;
+      fb = 0.93;
+    } else if (p < 0.76) {
+      // Cool grey granite / weathered limestone
+      fr = 0.82;
+      fg = 0.88;
+      fb = 0.98;
+    } else if (p < 0.90) {
+      // Warm rosy-tan terracotta Art Deco (Barclay-Vesey / Walker Tower)
+      fr = 1.08;
+      fg = 0.93;
+      fb = 0.83;
+    } else {
+      // Aged silver-slate Art Deco granite
+      fr = 0.74;
+      fg = 0.79;
+      fb = 0.87;
+    }
+  } else if (styleIdx === 2) {
+    // Style 2: Mid-Century International Curtain Wall (1950-1989)
+    if (hSwatch < 0.24) {
+      // Steel-blue corporate curtain wall
+      fr = 0.84;
+      fg = 0.98;
+      fb = 1.18;
+    } else if (hSwatch < 0.46) {
+      // Warm bronze-tinted curtain wall (Seagram Building aesthetic)
+      fr = 1.16;
+      fg = 0.96;
+      fb = 0.78;
+    } else if (hSwatch < 0.68) {
+      // Silver-cyan / Lever House seafoam curtain glass
+      fr = 0.86;
+      fg = 1.10;
+      fb = 1.14;
+    } else if (hSwatch < 0.86) {
+      // Charcoal-slate anodized aluminum
+      fr = 0.72;
+      fg = 0.78;
+      fb = 0.86;
+    } else {
+      // Warm champagne-titanium anodized curtain wall
+      fr = 1.08;
+      fg = 1.03;
+      fb = 0.92;
+    }
+  } else if (styleIdx === 3) {
+    // Style 3: Modern Supertall Reflective Glass (1990+)
+    if (hSwatch < 0.26) {
+      // Crisp steel-blue curtain glass
+      fr = 0.84;
+      fg = 0.98;
+      fb = 1.20;
+    } else if (hSwatch < 0.50) {
+      // Luminous silver-cyan low-iron glass
+      fr = 0.92;
+      fg = 1.10;
+      fb = 1.16;
+    } else if (hSwatch < 0.70) {
+      // Warm bronze-tint / champagne glass tower
+      fr = 1.16;
+      fg = 1.00;
+      fb = 0.82;
+    } else if (hSwatch < 0.88) {
+      // Deep charcoal-slate smoked glass
+      fr = 0.72;
+      fg = 0.78;
+      fb = 0.88;
+    } else {
+      // Emerald-teal Park Ave / Midtown curtain glass
+      fr = 0.78;
+      fg = 1.08;
+      fb = 1.04;
+    }
+  } else if (styleIdx === 4) {
+    // Style 4: Monumental Beaux-Arts Civic Granite
+    if (hSwatch < 0.30) {
+      // Warm Milford granite
+      fr = 1.04;
+      fg = 1.00;
+      fb = 0.93;
+    } else if (hSwatch < 0.56) {
+      // Pale Beaux-Arts marble / limestone
+      fr = 1.10;
+      fg = 1.09;
+      fb = 1.04;
+    } else if (hSwatch < 0.80) {
+      // Cool weathered grey granite
+      fr = 0.84;
+      fg = 0.89;
+      fb = 0.96;
+    } else {
+      // Warm rose-buff classical ashlar
+      fr = 1.08;
+      fg = 0.95;
+      fb = 0.86;
+    }
+  } else {
+    // Style 5: Sleek Dark Midtown Commercial Glass (Times Square / Broadway)
+    if (hSwatch < 0.28) {
+      // Obsidian charcoal-slate
+      fr = 0.82;
+      fg = 0.86;
+      fb = 0.92;
+    } else if (hSwatch < 0.56) {
+      // Smoked steel-blue Midtown curtain glass
+      fr = 0.84;
+      fg = 0.98;
+      fb = 1.18;
+    } else if (hSwatch < 0.80) {
+      // Dark bronze-tinted corporate glass
+      fr = 1.14;
+      fg = 0.98;
+      fb = 0.84;
+    } else {
+      // Brushed silver-slate aluminum & glass
+      fr = 1.00;
+      fg = 1.06;
+      fb = 1.14;
+    }
+  }
+
+  // Subtle organic per-building weathering & warm/cool variation (prevents adjacent clones)
+  const lumaMul = 1.0 + hLuma * 0.12;
+  const tempR = 1.0 + hTemp * 0.06;
+  const tempB = 1.0 - hTemp * 0.06;
+  out.facadeR = clamp(fr * lumaMul * tempR, 0.46, 1.24);
+  out.facadeG = clamp(fg * lumaMul, 0.48, 1.24);
+  out.facadeB = clamp(fb * lumaMul * tempB, 0.46, 1.26);
+
+  // Ground-floor podium: harmonize 45% building architectural tone with 55% natural dressed granite
+  const podLuma = 0.96 + hLuma * 0.16;
+  out.podiumR = clamp((0.55 + 0.45 * out.facadeR) * podLuma, 0.72, 1.24);
+  out.podiumG = clamp((0.55 + 0.45 * out.facadeG) * podLuma, 0.72, 1.22);
+  out.podiumB = clamp((0.55 + 0.45 * out.facadeB) * podLuma, 0.72, 1.24);
+
+  // Crown cornice color: carved sandstone on Pre-War stone variants, or rich bronze/stone/cast-iron entablature
+  out.useSandstoneCornice = useSandstoneCornice;
+  if (useSandstoneCornice) {
+    out.corniceR = clamp(out.facadeR * 1.08, 0.65, 1.26);
+    out.corniceG = clamp(out.facadeG * 1.06, 0.65, 1.24);
+    out.corniceB = clamp(out.facadeB * 1.03, 0.62, 1.22);
+  } else if (styleIdx === 1) {
+    // Art Deco stepped entablature cornice (lifted cleanly on podium cornice molding so it gleams against sky)
+    out.corniceR = clamp(out.facadeR * 1.32, 0.88, 1.48);
+    out.corniceG = clamp(out.facadeG * 1.28, 0.88, 1.44);
+    out.corniceB = clamp(out.facadeB * 1.22, 0.86, 1.42);
+  } else if (styleIdx === 0) {
+    // Pre-War painted cast-iron or subtly oxidized copper sheet-metal cornice
+    if (hLouver < 0.30) {
+      // Subtle weathered patinated copper-bronze cornice
+      out.corniceR = 0.94;
+      out.corniceG = 1.12;
+      out.corniceB = 1.02;
+    } else {
+      // Dark architectural cast-iron / painted sheet-metal cornice
+      out.corniceR = clamp(0.96 + hTemp * 0.14, 0.84, 1.14);
+      out.corniceG = clamp(0.95 + hLuma * 0.10, 0.84, 1.12);
+      out.corniceB = clamp(0.98 - hTemp * 0.10, 0.84, 1.16);
+    }
+  } else {
+    // Mid-Century / Modern / Civic / Times Square architectural metal/stone coping flash
+    out.corniceR = clamp((0.50 + 0.50 * out.facadeR) * 1.18, 0.82, 1.36);
+    out.corniceG = clamp((0.50 + 0.50 * out.facadeG) * 1.18, 0.82, 1.36);
+    out.corniceB = clamp((0.50 + 0.50 * out.facadeB) * 1.18, 0.84, 1.38);
+  }
+
+  // Recessed dark rooftop tar-and-gravel deck (clearly darker inside crisp raised parapets)
+  if (hRoof < 0.30) {
+    // Deep weathered coal-tar bitumen deck
+    out.roofDeckR = 0.62;
+    out.roofDeckG = 0.63;
+    out.roofDeckB = 0.66;
+  } else if (hRoof < 0.62) {
+    // Dark gravel-ballast roof membrane
+    out.roofDeckR = 0.72;
+    out.roofDeckG = 0.70;
+    out.roofDeckB = 0.68;
+  } else if (hRoof < 0.85) {
+    // Cool slate EPDM membrane
+    out.roofDeckR = 0.66;
+    out.roofDeckG = 0.70;
+    out.roofDeckB = 0.75;
+  } else {
+    // Sun-weathered warm gravel bitumen
+    out.roofDeckR = 0.77;
+    out.roofDeckG = 0.74;
+    out.roofDeckB = 0.69;
+  }
+
+  // Crisp raised parapet walls & coping rim (contrasts cleanly against recessed dark tar deck)
+  out.parapetR = clamp((0.52 + 0.48 * out.facadeR) * 1.08, 0.84, 1.24);
+  out.parapetG = clamp((0.52 + 0.48 * out.facadeG) * 1.08, 0.84, 1.24);
+  out.parapetB = clamp((0.52 + 0.48 * out.facadeB) * 1.06, 0.84, 1.24);
+
+  // Mechanical penthouse enclosure walls (architectural concrete/masonry harmonized to tower)
+  out.pentWallR = clamp((0.58 + 0.42 * out.facadeR) * 1.02, 0.78, 1.18);
+  out.pentWallG = clamp((0.58 + 0.42 * out.facadeG) * 1.02, 0.78, 1.18);
+  out.pentWallB = clamp((0.58 + 0.42 * out.facadeB) * 1.02, 0.78, 1.20);
+
+  // Sleek mechanical penthouse metallic louver collar & tinted louver top screen
+  if (hLouver < 0.24) {
+    // Dark anodized architectural bronze louver
+    out.louverR = 0.80;
+    out.louverG = 0.70;
+    out.louverB = 0.58;
+  } else if (hLouver < 0.50) {
+    // Gunmetal charcoal-slate mechanical louver
+    out.louverR = 0.64;
+    out.louverG = 0.68;
+    out.louverB = 0.74;
+  } else if (hLouver < 0.76) {
+    // Brushed galvanized zinc-steel louver
+    out.louverR = 0.88;
+    out.louverG = 0.91;
+    out.louverB = 0.95;
+  } else {
+    // Patinated architectural steel-blue louver
+    out.louverR = 0.68;
+    out.louverG = 0.78;
+    out.louverB = 0.90;
+  }
+  // Darker recessed louver intake top grille contrasts sharply from aerial web-swinging angles
+  out.louverTopR = out.louverR * 0.74;
+  out.louverTopG = out.louverG * 0.74;
+  out.louverTopB = out.louverB * 0.76;
+}
+
+/**
+ * Smooth baked Street-Canyon Height-AO ramp (ZERO GPU shader cost on PC & Quest 3S):
+ *   - 0.52 at street base (y <= groundY)
+ *   - 0.78 at podium top (y = groundY + podiumH)
+ *   - 1.00 above 26m canyon opening (y >= groundY + 26m)
+ */
+function computeStreetCanyonAO(y: number, groundY: number, podiumH: number): number {
+  const h = y - groundY;
+  if (h <= 0.0) return STREET_AO_BASE;
+  const safePodH = Math.max(0.5, podiumH);
+  if (h <= safePodH) {
+    const t = h / safePodH;
+    const smooth = t * t * (3.0 - 2.0 * t);
+    const eased = t * 0.65 + smooth * 0.35;
+    return STREET_AO_BASE + (STREET_AO_PODIUM_TOP - STREET_AO_BASE) * eased;
+  }
+  if (h >= STREET_AO_FULL_HEIGHT_M) return 1.0;
+  const span = Math.max(1.0, STREET_AO_FULL_HEIGHT_M - safePodH);
+  const t = clamp((h - safePodH) / span, 0.0, 1.0);
+  const eased = t * (2.0 - t);
+  return STREET_AO_PODIUM_TOP + (1.0 - STREET_AO_PODIUM_TOP) * eased;
+}
+
+// ============================================================================
 // Architectural Extrusion Primitives (Verified Right-Handed Outward TBN & Winding)
 // ============================================================================
 
 /**
- * Extrudes skyscraper facade shaft walls with bay-aligned horizontal UVs and
- * floor-aligned vertical UVs matched 1:1 to `pbrArchitectureAtlas.ts` + 3D Interior Parallax.
+ * Extrudes skyscraper facade shaft walls with bay-aligned horizontal UVs,
+ * floor-aligned vertical UVs matched 1:1 to `pbrArchitectureAtlas.ts` + 3D Interior Parallax,
+ * per-building architectural tint, smooth Street-Canyon Height-AO splits, and crisp 0.72
+ * under-cornice / under-parapet / setback recess shadow bands.
  *
  * Traverses reverse ring order so tangent T runs left-to-right from outside,
  * B = (0, 1, 0), and T x B = +N_out (exact right-handed TBN for normal maps & parallax!).
@@ -932,7 +1484,14 @@ function emitFacadeShaftWalls(
   ring: Float32Array,
   y0: number,
   y1: number,
-  metrics: StyleAtlasMetrics
+  metrics: StyleAtlasMetrics,
+  groundY: number,
+  podiumH: number,
+  tintR: number,
+  tintG: number,
+  tintB: number,
+  topUnderShadowDepth: number,
+  baseContactShadowDepth = 0.0
 ): void {
   const tierH = y1 - y0;
   if (tierH <= 0.1) return;
@@ -940,8 +1499,56 @@ function emitFacadeShaftWalls(
 
   // Snap story count cleanly so top & bottom of every facade/setback sit flush on floor spandrels
   const floors = Math.max(1, Math.round(tierH / metrics.floorHeightM));
-  const v0 = 0.0;
-  const v1 = floors / metrics.roomRows;
+  const vStart = 0.0;
+  const vEnd = floors / metrics.roomRows;
+  const invTierH = 1.0 / tierH;
+
+  // Build exact vertical Height-AO & overhang shadow-catcher knots (zero heap allocation!)
+  const clampedBaseShadow =
+    baseContactShadowDepth > 0.1 ? Math.min(baseContactShadowDepth, tierH * 0.25) : 0.0;
+  const clampedTopShadow =
+    topUnderShadowDepth > 0.1 ? Math.min(topUnderShadowDepth, tierH * 0.35) : 0.0;
+  const yBaseEnd = y0 + clampedBaseShadow;
+  const yShadowStart = y1 - clampedTopShadow;
+
+  let splitCount = 0;
+  const baseAO0 = computeStreetCanyonAO(y0, groundY, podiumH);
+  _splitY[splitCount] = y0;
+  _splitAO[splitCount] =
+    clampedBaseShadow > 0.1 ? Math.max(STREET_AO_BASE, baseAO0 * RECESS_AO_UNDER_LIP) : baseAO0;
+  splitCount++;
+
+  if (clampedBaseShadow > 0.25 && yBaseEnd < yShadowStart - 0.35) {
+    _splitY[splitCount] = yBaseEnd;
+    _splitAO[splitCount] = computeStreetCanyonAO(yBaseEnd, groundY, podiumH);
+    splitCount++;
+  }
+
+  // Smooth canyon-opening mid-knot (14m) & full-sunlight knot (26m) for accurate vertex-AO ramp
+  const yMidCanyon = groundY + 14.0;
+  if (yMidCanyon > _splitY[splitCount - 1] + 1.5 && yMidCanyon < yShadowStart - 1.5) {
+    _splitY[splitCount] = yMidCanyon;
+    _splitAO[splitCount] = computeStreetCanyonAO(yMidCanyon, groundY, podiumH);
+    splitCount++;
+  }
+  const yFullCanyon = groundY + STREET_AO_FULL_HEIGHT_M;
+  if (yFullCanyon > _splitY[splitCount - 1] + 1.2 && yFullCanyon < yShadowStart - 1.2) {
+    _splitY[splitCount] = yFullCanyon;
+    _splitAO[splitCount] = 1.0;
+    splitCount++;
+  }
+
+  if (clampedTopShadow > 0.25 && yShadowStart > _splitY[splitCount - 1] + 0.35) {
+    _splitY[splitCount] = yShadowStart;
+    _splitAO[splitCount] = computeStreetCanyonAO(yShadowStart, groundY, podiumH);
+    splitCount++;
+  }
+
+  const topAO = computeStreetCanyonAO(y1, groundY, podiumH);
+  _splitY[splitCount] = y1;
+  _splitAO[splitCount] =
+    clampedTopShadow > 0.1 ? Math.max(STREET_AO_BASE, topAO * RECESS_AO_UNDER_LIP) : topAO;
+  splitCount++;
 
   let baysAccum = 0;
 
@@ -974,20 +1581,32 @@ function emitFacadeShaftWalls(
       u1 = baysAccum / metrics.roomCols;
     }
 
-    acc.addQuad(
-      sx, y0, sz,
-      ex, y0, ez,
-      ex, y1, ez,
-      sx, y1, sz,
-      nx, 0, nz,
-      u0, v0, u1, v0, u1, v1, u0, v1
-    );
+    for (let s = 0; s < splitCount - 1; s++) {
+      const yb = _splitY[s];
+      const yt = _splitY[s + 1];
+      const vb = vStart + (yb - y0) * invTierH * (vEnd - vStart);
+      const vt = vStart + (yt - y0) * invTierH * (vEnd - vStart);
+      const aoB = _splitAO[s];
+      const aoT = _splitAO[s + 1];
+
+      acc.addGradientQuad(
+        sx, yb, sz,
+        ex, yb, ez,
+        ex, yt, ez,
+        sx, yt, sz,
+        nx, 0, nz,
+        u0, vb, u1, vb, u1, vt, u0, vt,
+        tintR * aoB, tintG * aoB, tintB * aoB,
+        tintR * aoT, tintG * aoT, tintB * aoT
+      );
+    }
   }
 }
 
 /**
  * Extrudes ground-floor commercial podium walls aligned to `pbrArchitectureAtlas.ts` `podium`
- * (4 storefront bays horizontally, v = 0..1 vertically from sidewalk plinth to classical cornice).
+ * (4 storefront bays horizontally, v = 0..1 vertically from sidewalk plinth to classical cornice)
+ * with smooth bottom-to-top Street-Canyon Height-AO & per-building granite/cornice tint.
  */
 function emitPodiumWalls(
   acc: GeometryAccumulator,
@@ -996,7 +1615,13 @@ function emitPodiumWalls(
   y1: number,
   v0: number,
   v1: number,
-  masonryOnly: boolean
+  masonryOnly: boolean,
+  botR = 1,
+  botG = 1,
+  botB = 1,
+  topR = botR,
+  topG = botG,
+  topB = botB
 ): void {
   if (y1 <= y0 + 1e-4) return;
   const n = ring.length >> 1;
@@ -1020,7 +1645,7 @@ function emitPodiumWalls(
     let u0: number;
     let u1: number;
     if (masonryOnly) {
-      u0 = (baysAccum / PODIUM_COLS);
+      u0 = baysAccum / PODIUM_COLS;
       const span = len / (PODIUM_BAY_WIDTH_M * PODIUM_COLS);
       u1 = u0 + span;
       baysAccum += span * PODIUM_COLS;
@@ -1035,13 +1660,92 @@ function emitPodiumWalls(
       u1 = baysAccum / PODIUM_COLS;
     }
 
-    acc.addQuad(
+    acc.addGradientQuad(
       sx, y0, sz,
       ex, y0, ez,
       ex, y1, ez,
       sx, y1, sz,
       nx, 0, nz,
-      u0, v0, u1, v0, u1, v1, u0, v1
+      u0, v0, u1, v0, u1, v1, u0, v1,
+      botR, botG, botB,
+      topR, topG, topB
+    );
+  }
+}
+
+/**
+ * Emits a beveled architectural transition ring band connecting vertex-matched `botRing` (at yBot)
+ * to `topRing` (at yTop) with analytical sloped 3D outward normals & baked vertical AO gradient.
+ * Used for projecting Pre-War & Art Deco beveled cornice corbels and upper weathered drip-caps.
+ */
+function emitBeveledRingBand(
+  acc: GeometryAccumulator,
+  botRing: Float32Array,
+  topRing: Float32Array,
+  yBot: number,
+  yTop: number,
+  v0: number,
+  v1: number,
+  uScale: number,
+  botR: number,
+  botG: number,
+  botB: number,
+  topR: number,
+  topG: number,
+  topB: number
+): void {
+  const n = botRing.length >> 1;
+  if (n < 3 || topRing.length !== botRing.length || yTop <= yBot + 1e-4) return;
+  let perim = 0;
+
+  for (let k = n - 1; k >= 0; k--) {
+    const startIdx = (k + 1) % n;
+    const endIdx = k;
+    const x0 = botRing[startIdx * 2];
+    const z0 = botRing[startIdx * 2 + 1];
+    const x1 = botRing[endIdx * 2];
+    const z1 = botRing[endIdx * 2 + 1];
+    const x2 = topRing[endIdx * 2];
+    const z2 = topRing[endIdx * 2 + 1];
+    const x3 = topRing[startIdx * 2];
+    const z3 = topRing[startIdx * 2 + 1];
+
+    const edgeLen = Math.hypot(x1 - x0, z1 - z0);
+    const topLen = Math.hypot(x2 - x3, z2 - z3);
+    if (edgeLen < 1e-4 && topLen < 1e-4) continue;
+
+    // Average tangent U (left-to-right from outside) & sloped up-vector V -> analytical normal U x V
+    const ux = x1 - x0 + (x2 - x3);
+    const uz = z1 - z0 + (z2 - z3);
+    const vx = x3 - x0 + (x2 - x1);
+    const vy = (yTop - yBot) * 2.0;
+    const vz = z3 - z0 + (z2 - z1);
+
+    // U = (ux, 0, uz), V = (vx, vy, vz) => U x V = (-uz * vy, uz * vx - ux * vz, ux * vy)
+    let nx = -uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-6) continue;
+    const invN = 1.0 / nLen;
+    nx *= invN;
+    ny *= invN;
+    nz *= invN;
+
+    const span = (edgeLen + topLen) * 0.5;
+    const u0 = perim * uScale;
+    perim += span;
+    const u1 = perim * uScale;
+
+    acc.addGradientQuad(
+      x0, yBot, z0,
+      x1, yBot, z1,
+      x2, yTop, z2,
+      x3, yTop, z3,
+      nx, ny, nz,
+      u0, v0, u1, v0, u1, v1, u0, v1,
+      botR, botG, botB,
+      topR, topG, topB
     );
   }
 }
@@ -1057,7 +1761,13 @@ function emitRingWalls(
   vBase: number,
   outward: boolean,
   uvScaleU: number,
-  uvScaleV: number
+  uvScaleV: number,
+  botR = 1,
+  botG = 1,
+  botB = 1,
+  topR = botR,
+  topG = botG,
+  topB = botB
 ): void {
   if (y1 <= y0 + 1e-4) return;
   const n = ring.length >> 1;
@@ -1082,13 +1792,15 @@ function emitRingWalls(
       const u0 = perim * uvScaleU;
       perim += len;
       const u1 = perim * uvScaleU;
-      acc.addQuad(
+      acc.addGradientQuad(
         sx, y0, sz,
         ex, y0, ez,
         ex, y1, ez,
         sx, y1, sz,
         nx, 0, nz,
-        u0, v0, u1, v0, u1, v1, u0, v1
+        u0, v0, u1, v0, u1, v1, u0, v1,
+        botR, botG, botB,
+        topR, topG, topB
       );
     }
   } else {
@@ -1108,13 +1820,15 @@ function emitRingWalls(
       const u0 = perim * uvScaleU;
       perim += len;
       const u1 = perim * uvScaleU;
-      acc.addQuad(
+      acc.addGradientQuad(
         sx, y0, sz,
         ex, y0, ez,
         ex, y1, ez,
         sx, y1, sz,
         nx, 0, nz,
-        u0, v0, u1, v0, u1, v1, u0, v1
+        u0, v0, u1, v0, u1, v1, u0, v1,
+        botR, botG, botB,
+        topR, topG, topB
       );
     }
   }
@@ -1130,7 +1844,10 @@ function emitRingCap(
   y: number,
   faceUp: boolean,
   uvScale: number,
-  precomputedTris?: number[]
+  precomputedTris?: number[],
+  cr = 1,
+  cg = 1,
+  cb = 1
 ): void {
   const n = ring.length >> 1;
   if (n < 3) return;
@@ -1142,7 +1859,7 @@ function emitRingCap(
   for (let i = 0; i < n; i++) {
     const x = ring[i * 2];
     const z = ring[i * 2 + 1];
-    acc.addVertex(x, y, z, 0, ny, 0, x * uvScale, z * uvScale);
+    acc.addVertex(x, y, z, 0, ny, 0, x * uvScale, z * uvScale, cr, cg, cb);
   }
 
   for (let i = 0; i < tris.length; i += 3) {
@@ -1166,7 +1883,10 @@ function emitRingCap(
 }
 
 /**
- * Connects vertex-matched outer & inner rings at height y for parapet coping caps & cornice ledges.
+ * Connects vertex-matched outer & inner rings at height y for parapet coping caps & cornice ledges,
+ * supporting separate outer and inner vertex colors for baked soffit/crevice ambient occlusion.
+ * When `fixedV` is provided, maps U along ring perimeter and V cleanly across [fixedVInner..fixedV]
+ * so tangent-space normal maps always have a full-rank non-degenerate Jacobian on every orientation.
  */
 function emitRingStrip(
   acc: GeometryAccumulator,
@@ -1175,22 +1895,79 @@ function emitRingStrip(
   y: number,
   faceUp: boolean,
   uvScale: number,
-  fixedV?: number
+  fixedV?: number,
+  outR = 1,
+  outG = 1,
+  outB = 1,
+  inR = outR,
+  inG = outG,
+  inB = outB,
+  fixedVInner?: number
 ): void {
   const n = outerRing.length >> 1;
   if (n < 3 || innerRing.length !== outerRing.length) return;
   const ny = faceUp ? 1 : -1;
+
+  if (fixedV !== undefined) {
+    // Non-degenerate perimeter-U x across-strip-V mapping (eliminates zero-Jacobian TBN on E-W/N-S edges)
+    const vOut = fixedV;
+    const vIn = fixedVInner !== undefined ? fixedVInner : Math.max(0.002, fixedV - 0.012);
+    let perim = 0;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const ox0 = outerRing[i * 2];
+      const oz0 = outerRing[i * 2 + 1];
+      const ox1 = outerRing[j * 2];
+      const oz1 = outerRing[j * 2 + 1];
+      const ix0 = innerRing[i * 2];
+      const iz0 = innerRing[i * 2 + 1];
+      const ix1 = innerRing[j * 2];
+      const iz1 = innerRing[j * 2 + 1];
+
+      const segLen = Math.hypot(ox1 - ox0, oz1 - oz0);
+      if (segLen < 1e-4) continue;
+      const u0 = perim * uvScale;
+      perim += segLen;
+      const u1 = perim * uvScale;
+
+      const c1 = (iz0 - oz0) * (ix1 - ox0) - (ix0 - ox0) * (iz1 - oz0);
+      const c2 = (iz1 - oz0) * (ox1 - ox0) - (ix1 - ox0) * (oz1 - oz0);
+      if (Math.abs(c1) <= 1e-6 && Math.abs(c2) <= 1e-6) continue;
+
+      const vO0 = acc.addVertex(ox0, y, oz0, 0, ny, 0, u0, vOut, outR, outG, outB);
+      const vO1 = acc.addVertex(ox1, y, oz1, 0, ny, 0, u1, vOut, outR, outG, outB);
+      const vI0 = acc.addVertex(ix0, y, iz0, 0, ny, 0, u0, vIn, inR, inG, inB);
+      const vI1 = acc.addVertex(ix1, y, iz1, 0, ny, 0, u1, vIn, inR, inG, inB);
+
+      if (Math.abs(c1) > 1e-6) {
+        if ((c1 > 0) === faceUp) {
+          acc.addTriangle(vO0, vI0, vI1);
+        } else {
+          acc.addTriangle(vO0, vI1, vI0);
+        }
+      }
+      if (Math.abs(c2) > 1e-6) {
+        if ((c2 > 0) === faceUp) {
+          acc.addTriangle(vO0, vI1, vO1);
+        } else {
+          acc.addTriangle(vO0, vO1, vI1);
+        }
+      }
+    }
+    return;
+  }
+
   const baseOuter = acc.vertCount;
   for (let i = 0; i < n; i++) {
     const x = outerRing[i * 2];
     const z = outerRing[i * 2 + 1];
-    acc.addVertex(x, y, z, 0, ny, 0, x * uvScale, fixedV ?? z * uvScale);
+    acc.addVertex(x, y, z, 0, ny, 0, x * uvScale, z * uvScale, outR, outG, outB);
   }
   const baseInner = acc.vertCount;
   for (let i = 0; i < n; i++) {
     const x = innerRing[i * 2];
     const z = innerRing[i * 2 + 1];
-    acc.addVertex(x, y, z, 0, ny, 0, x * uvScale, fixedV ?? z * uvScale);
+    acc.addVertex(x, y, z, 0, ny, 0, x * uvScale, z * uvScale, inR, inG, inB);
   }
 
   for (let i = 0; i < n; i++) {
@@ -1221,6 +1998,165 @@ function emitRingStrip(
       }
     }
   }
+}
+
+/**
+ * Multi-stepped protruding beveled cornice overhang (+0.45m outward on main Pre-War & Art Deco roofs,
+ * scaled proportionally on zoning setback terraces) with analytical sloped corbel & drip-cap normals,
+ * baked soffit crevice AO, and crisp raised inner parapet coping framing the recessed dark tar deck.
+ */
+function emitBeveledCrownCornice(
+  corniceAcc: GeometryAccumulator,
+  roofAcc: GeometryAccumulator,
+  outerRing: Float32Array,
+  innerParapetRing: Float32Array,
+  deckY: number,
+  parapetH: number,
+  outsetM: number,
+  ringArea: number,
+  anchorX: number,
+  anchorZ: number,
+  useSandstoneUV: boolean,
+  corniceR: number,
+  corniceG: number,
+  corniceB: number,
+  parapetR: number,
+  parapetG: number,
+  parapetB: number,
+  roofAO: number
+): number {
+  const approxR = Math.max(2.5, Math.sqrt(Math.max(4.0, ringArea) / Math.PI));
+  const fallbackScale = 1.0 + clamp(outsetM / approxR, 0.008, 0.085);
+  const corniceOutRing = offsetRingSafe(outerRing, outsetM, anchorX, anchorZ, fallbackScale);
+
+  // Guaranteed non-intersecting 76% chamfer ring strictly between outerRing and corniceOutRing
+  const corniceCapRing = new Float32Array(outerRing.length);
+  for (let i = 0; i < outerRing.length; i++) {
+    corniceCapRing[i] = outerRing[i] + (corniceOutRing[i] - outerRing[i]) * 0.76;
+  }
+
+  const bevelBotY = deckY + parapetH * 0.36;
+  const fasciaBotY = deckY + parapetH * 0.72;
+  const fasciaTopY = deckY + parapetH + 0.10;
+  const crownTopY = fasciaTopY + 0.11;
+
+  const uScale = useSandstoneUV ? 0.085 : 0.075;
+  const bevelV0 = useSandstoneUV ? PREWAR_DENTIL_V0 : PODIUM_CORNICE_V0;
+  const bevelV1 = useSandstoneUV ? PREWAR_CORNICE_V0 : 0.968;
+  const fasciaV0 = useSandstoneUV ? PREWAR_CORNICE_V0 : 0.962;
+  const fasciaV1 = useSandstoneUV ? PREWAR_CORNICE_V1 : PODIUM_CORNICE_V1;
+  const capVOut = useSandstoneUV ? PREWAR_CORNICE_V1 : PODIUM_CORNICE_V1;
+  const capVIn = useSandstoneUV ? PREWAR_CORNICE_V0 : 0.970;
+
+  // 1. Recessed frieze neck directly beneath outward corbel flare (continuous 0.72 -> 0.64 crevice AO)
+  emitRingWalls(
+    roofAcc,
+    outerRing,
+    deckY,
+    bevelBotY,
+    deckY,
+    true,
+    ROOF_UV_SCALE,
+    ROOF_UV_SCALE,
+    parapetR * roofAO * RECESS_AO_UNDER_LIP,
+    parapetG * roofAO * RECESS_AO_UNDER_LIP,
+    parapetB * roofAO * RECESS_AO_UNDER_LIP,
+    parapetR * roofAO * 0.64,
+    parapetG * roofAO * 0.64,
+    parapetB * roofAO * 0.64
+  );
+
+  // 2. Protruding angled corbel / bed-molding flare (+0.45m outward) with downward-outward sloped normals
+  emitBeveledRingBand(
+    corniceAcc,
+    outerRing,
+    corniceOutRing,
+    bevelBotY,
+    fasciaBotY,
+    bevelV0,
+    bevelV1,
+    uScale,
+    corniceR * roofAO * 0.66,
+    corniceG * roofAO * 0.66,
+    corniceB * roofAO * 0.66,
+    corniceR * roofAO * 0.88,
+    corniceG * roofAO * 0.88,
+    corniceB * roofAO * 0.88
+  );
+
+  // 3. Proud vertical crown cornice fascia lip (+0.45m overhang)
+  emitBeveledRingBand(
+    corniceAcc,
+    corniceOutRing,
+    corniceOutRing,
+    fasciaBotY,
+    fasciaTopY,
+    fasciaV0,
+    fasciaV1,
+    uScale,
+    corniceR * roofAO * 0.90,
+    corniceG * roofAO * 0.90,
+    corniceB * roofAO * 0.90,
+    corniceR * roofAO * 1.04,
+    corniceG * roofAO * 1.04,
+    corniceB * roofAO * 1.04
+  );
+
+  // 4. Upper weathered drip-cap chamfer catching golden-hour sky rim highlights
+  emitBeveledRingBand(
+    corniceAcc,
+    corniceOutRing,
+    corniceCapRing,
+    fasciaTopY,
+    crownTopY,
+    fasciaV1 - 0.008,
+    fasciaV1,
+    uScale,
+    corniceR * roofAO * 1.03,
+    corniceG * roofAO * 1.03,
+    corniceB * roofAO * 1.03,
+    corniceR * roofAO * 1.08,
+    corniceG * roofAO * 1.08,
+    corniceB * roofAO * 1.08
+  );
+
+  // 5. Crisp horizontal coping rim bridging chamfered crown lip cleanly to raised parapet inner edge
+  emitRingStrip(
+    corniceAcc,
+    corniceCapRing,
+    innerParapetRing,
+    crownTopY,
+    true,
+    uScale,
+    capVOut,
+    corniceR * roofAO * 1.05,
+    corniceG * roofAO * 1.05,
+    corniceB * roofAO * 1.05,
+    corniceR * roofAO * 0.94,
+    corniceG * roofAO * 0.94,
+    corniceB * roofAO * 0.94,
+    capVIn
+  );
+
+  // 6. Raised parapet inner wall facing dark recessed tar deck (baked tar-flashing cove AO 0.58 -> 0.94)
+  emitRingWalls(
+    roofAcc,
+    innerParapetRing,
+    deckY,
+    crownTopY,
+    deckY,
+    false,
+    ROOF_UV_SCALE,
+    ROOF_UV_SCALE,
+    parapetR * roofAO * 0.58,
+    parapetG * roofAO * 0.58,
+    parapetB * roofAO * 0.58,
+    parapetR * roofAO * 0.94,
+    parapetG * roofAO * 0.94,
+    parapetB * roofAO * 0.94
+  );
+
+  return crownTopY;
 }
 
 // ============================================================================
@@ -1363,6 +2299,37 @@ function compileBuilding(
   const styleMetrics = STYLE_ATLAS_METRICS[styleIdx];
   const facadeAcc = facadeAccs[styleIdx];
 
+  // Deterministic per-building NYC architectural palette (id + style + year, zero GC)
+  computeBuildingPalette(b, styleIdx, _palette);
+  const {
+    facadeR,
+    facadeG,
+    facadeB,
+    podiumR,
+    podiumG,
+    podiumB,
+    corniceR,
+    corniceG,
+    corniceB,
+    useSandstoneCornice,
+    roofDeckR,
+    roofDeckG,
+    roofDeckB,
+    parapetR,
+    parapetG,
+    parapetB,
+    pentWallR,
+    pentWallG,
+    pentWallB,
+    louverR,
+    louverG,
+    louverB,
+    louverTopR,
+    louverTopG,
+    louverTopB,
+  } = _palette;
+  const corniceTargetAcc = useSandstoneCornice ? facadeAcc : podiumAcc;
+
   // Register exact polygon collider
   colliders.push({
     id: b.id,
@@ -1394,10 +2361,17 @@ function compileBuilding(
   const corniceBotY = hasBeltCourse ? podiumTopY - 0.34 : podiumTopY;
   const storeTopV = hasBeltCourse ? PODIUM_CORNICE_V0 : 1.0;
 
+  const aoBase = STREET_AO_BASE; // 0.52 at street base
+  const aoCorniceBot = computeStreetCanyonAO(corniceBotY, groundY, podiumH);
+  const aoPodiumTop = computeStreetCanyonAO(podiumTopY, groundY, podiumH); // 0.78 at podium top
+  // Subtle recessed under-belt-course shadow at top of recessed storefront
+  const aoStoreTop = hasBeltCourse ? aoCorniceBot * 0.86 : aoPodiumTop;
+
   if (hasPlinth) {
     // Dressed granite sidewalk plinth & foundation skirt (zero buried double walls!)
     const plinthTopY = Math.min(groundY + 0.38, corniceBotY - 0.25);
     if (plinthTopY > podiumBottomY + 0.2) {
+      const aoPlinthTop = computeStreetCanyonAO(plinthTopY, groundY, podiumH);
       const plinthRing = offsetRingSafe(ring, 0.07, safeCx, safeCz, 1.01);
       emitPodiumWalls(
         podiumAcc,
@@ -1406,9 +2380,29 @@ function compileBuilding(
         plinthTopY,
         PODIUM_PLINTH_V0,
         PODIUM_PLINTH_V1,
-        true
+        true,
+        podiumR * aoBase,
+        podiumG * aoBase,
+        podiumB * aoBase,
+        podiumR * aoPlinthTop,
+        podiumG * aoPlinthTop,
+        podiumB * aoPlinthTop
       );
-      emitRingStrip(podiumAcc, plinthRing, podiumInsetRing, plinthTopY, true, 0.2, 0.035);
+      emitRingStrip(
+        podiumAcc,
+        plinthRing,
+        podiumInsetRing,
+        plinthTopY,
+        true,
+        0.2,
+        0.035,
+        podiumR * aoPlinthTop * 1.04,
+        podiumG * aoPlinthTop * 1.04,
+        podiumB * aoPlinthTop * 1.04,
+        podiumR * aoPlinthTop * 0.88,
+        podiumG * aoPlinthTop * 0.88,
+        podiumB * aoPlinthTop * 0.88
+      );
       // Above-plinth recessed commercial storefront (v: plinth top -> cornice bottom)
       emitPodiumWalls(
         podiumAcc,
@@ -1417,10 +2411,30 @@ function compileBuilding(
         corniceBotY,
         PODIUM_PLINTH_V1,
         storeTopV,
-        false
+        false,
+        podiumR * aoPlinthTop,
+        podiumG * aoPlinthTop,
+        podiumB * aoPlinthTop,
+        podiumR * aoStoreTop,
+        podiumG * aoStoreTop,
+        podiumB * aoStoreTop
       );
     } else {
-      emitPodiumWalls(podiumAcc, podiumInsetRing, podiumBottomY, corniceBotY, 0.0, storeTopV, false);
+      emitPodiumWalls(
+        podiumAcc,
+        podiumInsetRing,
+        podiumBottomY,
+        corniceBotY,
+        0.0,
+        storeTopV,
+        false,
+        podiumR * aoBase,
+        podiumG * aoBase,
+        podiumB * aoBase,
+        podiumR * aoStoreTop,
+        podiumG * aoStoreTop,
+        podiumB * aoStoreTop
+      );
     }
   } else {
     // Narrow brownstone/lot: solid granite foundation below ground + full storefront above ground
@@ -1432,15 +2446,38 @@ function compileBuilding(
         groundY,
         PODIUM_PLINTH_V0,
         PODIUM_PLINTH_V1,
-        true
+        true,
+        podiumR * aoBase * 0.92,
+        podiumG * aoBase * 0.92,
+        podiumB * aoBase * 0.92,
+        podiumR * aoBase,
+        podiumG * aoBase,
+        podiumB * aoBase
       );
     }
-    emitPodiumWalls(podiumAcc, podiumInsetRing, groundY, corniceBotY, 0.0, storeTopV, false);
+    emitPodiumWalls(
+      podiumAcc,
+      podiumInsetRing,
+      groundY,
+      corniceBotY,
+      0.0,
+      storeTopV,
+      false,
+      podiumR * aoBase,
+      podiumG * aoBase,
+      podiumB * aoBase,
+      podiumR * aoStoreTop,
+      podiumG * aoStoreTop,
+      podiumB * aoStoreTop
+    );
   }
 
   // Projecting stone belt-course cornice ledge separating podium storefronts from upper tower
   if (hasBeltCourse) {
     const beltRing = minSpan >= 5.0 ? offsetRingSafe(ring, 0.16, safeCx, safeCz, 1.015) : ring;
+    const beltR = clamp(podiumR * 1.08, 0.78, 1.32);
+    const beltG = clamp(podiumG * 1.08, 0.78, 1.32);
+    const beltB = clamp(podiumB * 1.08, 0.78, 1.32);
     emitPodiumWalls(
       podiumAcc,
       beltRing,
@@ -1448,15 +2485,52 @@ function compileBuilding(
       podiumTopY,
       PODIUM_CORNICE_V0,
       PODIUM_CORNICE_V1,
-      true
+      true,
+      beltR * aoCorniceBot,
+      beltG * aoCorniceBot,
+      beltB * aoCorniceBot,
+      beltR * aoPodiumTop * 1.04,
+      beltG * aoPodiumTop * 1.04,
+      beltB * aoPodiumTop * 1.04
     );
-    emitRingStrip(podiumAcc, beltRing, podiumInsetRing, corniceBotY, false, 0.2, 0.97);
-    emitRingStrip(podiumAcc, beltRing, ring, podiumTopY, true, 0.2, 0.97);
+    // Dark crevice AO on underside soffit of belt-course overhang
+    emitRingStrip(
+      podiumAcc,
+      beltRing,
+      podiumInsetRing,
+      corniceBotY,
+      false,
+      0.2,
+      0.97,
+      beltR * aoCorniceBot * 0.88,
+      beltG * aoCorniceBot * 0.88,
+      beltB * aoCorniceBot * 0.88,
+      beltR * aoCorniceBot * 0.66,
+      beltG * aoCorniceBot * 0.66,
+      beltB * aoCorniceBot * 0.66
+    );
+    // Sky-lit top ledge of belt course stepping into upper facade shaft
+    emitRingStrip(
+      podiumAcc,
+      beltRing,
+      ring,
+      podiumTopY,
+      true,
+      0.2,
+      0.97,
+      beltR * aoPodiumTop * 1.06,
+      beltG * aoPodiumTop * 1.06,
+      beltB * aoPodiumTop * 1.06,
+      beltR * aoPodiumTop * 0.90,
+      beltG * aoPodiumTop * 0.90,
+      beltB * aoPodiumTop * 0.90
+    );
   }
 
   // --------------------------------------------------------------------------
   // 2. Main Tower Shaft & Authentic NYC 1916 Zoning Setbacks (flags & 1, height >= 45m)
   // --------------------------------------------------------------------------
+  const hasBeveledRoofCornice = styleIdx <= 1 && height >= 12.0;
   const hasSetback = (b.flags & FLAG_SETBACK) !== 0 && height >= 45.0 && minSpan >= 10.0;
   let topRing = ring;
   let topTris = baseTris;
@@ -1469,45 +2543,255 @@ function compileBuilding(
     const setbackY = groundY + height * 0.75;
     mainShaftTopY = setbackY;
 
-    // Lower 75% main tower shaft
-    emitFacadeShaftWalls(facadeAcc, ring, podiumTopY, setbackY, styleMetrics);
+    // Lower 75% main tower shaft with full Street-Canyon Height-AO & under-setback recess shadow
+    emitFacadeShaftWalls(
+      facadeAcc,
+      ring,
+      podiumTopY,
+      setbackY,
+      styleMetrics,
+      groundY,
+      podiumH,
+      facadeR,
+      facadeG,
+      facadeB,
+      hasBeveledRoofCornice ? 2.0 : 1.45,
+      0.0
+    );
 
     // Step upper 25% inward by ~18% toward centroid for authentic Manhattan wedding-cake profile
     const tier1Ring = scaleRingTowardPoint(ring, safeCx, safeCz, 0.82);
     const tier1Tris = earcut(tier1Ring);
     const tier1Area = Math.abs(ringSignedArea2(tier1Ring)) * 0.5;
 
-    // Setback terrace roof deck + raised 0.82m terrace parapet frame
-    emitRingCap(roofAcc, ring, setbackY, true, ROOF_UV_SCALE, baseTris);
+    // Recessed dark setback terrace tar deck + raised terrace parapet / beveled setback cornice
+    const setbackAO = computeStreetCanyonAO(setbackY, groundY, podiumH);
+    emitRingCap(
+      roofAcc,
+      ring,
+      setbackY,
+      true,
+      ROOF_UV_SCALE,
+      baseTris,
+      roofDeckR * setbackAO,
+      roofDeckG * setbackAO,
+      roofDeckB * setbackAO
+    );
     const terraceInner = offsetRingSafe(ring, -Math.min(0.42, minSpan * 0.05), safeCx, safeCz, 0.94);
-    const terraceParapetTopY = setbackY + 0.82;
-    emitRingWalls(roofAcc, ring, setbackY, terraceParapetTopY, setbackY, true, ROOF_UV_SCALE, ROOF_UV_SCALE);
-    emitRingWalls(roofAcc, terraceInner, setbackY, terraceParapetTopY, setbackY, false, ROOF_UV_SCALE, ROOF_UV_SCALE);
-    emitRingStrip(roofAcc, ring, terraceInner, terraceParapetTopY, true, ROOF_UV_SCALE);
+    const terraceParapetH = 0.82;
+    if (hasBeveledRoofCornice) {
+      emitBeveledCrownCornice(
+        corniceTargetAcc,
+        roofAcc,
+        ring,
+        terraceInner,
+        setbackY,
+        terraceParapetH,
+        0.34,
+        area,
+        safeCx,
+        safeCz,
+        useSandstoneCornice,
+        corniceR,
+        corniceG,
+        corniceB,
+        parapetR,
+        parapetG,
+        parapetB,
+        setbackAO
+      );
+    } else {
+      const terraceParapetTopY = setbackY + terraceParapetH;
+      emitRingWalls(
+        roofAcc,
+        ring,
+        setbackY,
+        terraceParapetTopY,
+        setbackY,
+        true,
+        ROOF_UV_SCALE,
+        ROOF_UV_SCALE,
+        parapetR * setbackAO * 0.84,
+        parapetG * setbackAO * 0.84,
+        parapetB * setbackAO * 0.84,
+        parapetR * setbackAO * 1.02,
+        parapetG * setbackAO * 1.02,
+        parapetB * setbackAO * 1.02
+      );
+      emitRingWalls(
+        roofAcc,
+        terraceInner,
+        setbackY,
+        terraceParapetTopY,
+        setbackY,
+        false,
+        ROOF_UV_SCALE,
+        ROOF_UV_SCALE,
+        parapetR * setbackAO * 0.58,
+        parapetG * setbackAO * 0.58,
+        parapetB * setbackAO * 0.58,
+        parapetR * setbackAO * 0.94,
+        parapetG * setbackAO * 0.94,
+        parapetB * setbackAO * 0.94
+      );
+      emitRingStrip(
+        roofAcc,
+        ring,
+        terraceInner,
+        terraceParapetTopY,
+        true,
+        ROOF_UV_SCALE,
+        undefined,
+        parapetR * setbackAO * 1.04,
+        parapetG * setbackAO * 1.04,
+        parapetB * setbackAO * 1.04,
+        parapetR * setbackAO * 0.94,
+        parapetG * setbackAO * 0.94,
+        parapetB * setbackAO * 0.94
+      );
+    }
 
     // Supertall towers (>= 120m, wide footprint) receive a classic second wedding-cake crown tier at 90%
     if (height >= 120.0 && minSpan >= 18.0 && tier1Area >= 140.0) {
       const crownY = groundY + height * 0.90;
-      emitFacadeShaftWalls(facadeAcc, tier1Ring, setbackY, crownY, styleMetrics);
+      emitFacadeShaftWalls(
+        facadeAcc,
+        tier1Ring,
+        setbackY,
+        crownY,
+        styleMetrics,
+        groundY,
+        podiumH,
+        facadeR,
+        facadeG,
+        facadeB,
+        hasBeveledRoofCornice ? 1.85 : 1.35,
+        2.0
+      );
 
       const tier2Ring = scaleRingTowardPoint(ring, safeCx, safeCz, 0.68);
       const tier2Tris = earcut(tier2Ring);
       const tier2Area = Math.abs(ringSignedArea2(tier2Ring)) * 0.5;
 
-      emitRingCap(roofAcc, tier1Ring, crownY, true, ROOF_UV_SCALE, tier1Tris);
+      const crownAO = computeStreetCanyonAO(crownY, groundY, podiumH);
+      emitRingCap(
+        roofAcc,
+        tier1Ring,
+        crownY,
+        true,
+        ROOF_UV_SCALE,
+        tier1Tris,
+        roofDeckR * crownAO,
+        roofDeckG * crownAO,
+        roofDeckB * crownAO
+      );
       const crownInner = offsetRingSafe(tier1Ring, -0.38, safeCx, safeCz, 0.94);
-      const crownParapetTopY = crownY + 0.78;
-      emitRingWalls(roofAcc, tier1Ring, crownY, crownParapetTopY, crownY, true, ROOF_UV_SCALE, ROOF_UV_SCALE);
-      emitRingWalls(roofAcc, crownInner, crownY, crownParapetTopY, crownY, false, ROOF_UV_SCALE, ROOF_UV_SCALE);
-      emitRingStrip(roofAcc, tier1Ring, crownInner, crownParapetTopY, true, ROOF_UV_SCALE);
+      const crownParapetH = 0.78;
+      if (hasBeveledRoofCornice) {
+        emitBeveledCrownCornice(
+          corniceTargetAcc,
+          roofAcc,
+          tier1Ring,
+          crownInner,
+          crownY,
+          crownParapetH,
+          0.28,
+          tier1Area,
+          safeCx,
+          safeCz,
+          useSandstoneCornice,
+          corniceR,
+          corniceG,
+          corniceB,
+          parapetR,
+          parapetG,
+          parapetB,
+          crownAO
+        );
+      } else {
+        const crownParapetTopY = crownY + crownParapetH;
+        emitRingWalls(
+          roofAcc,
+          tier1Ring,
+          crownY,
+          crownParapetTopY,
+          crownY,
+          true,
+          ROOF_UV_SCALE,
+          ROOF_UV_SCALE,
+          parapetR * crownAO * 0.84,
+          parapetG * crownAO * 0.84,
+          parapetB * crownAO * 0.84,
+          parapetR * crownAO * 1.02,
+          parapetG * crownAO * 1.02,
+          parapetB * crownAO * 1.02
+        );
+        emitRingWalls(
+          roofAcc,
+          crownInner,
+          crownY,
+          crownParapetTopY,
+          crownY,
+          false,
+          ROOF_UV_SCALE,
+          ROOF_UV_SCALE,
+          parapetR * crownAO * 0.58,
+          parapetG * crownAO * 0.58,
+          parapetB * crownAO * 0.58,
+          parapetR * crownAO * 0.94,
+          parapetG * crownAO * 0.94,
+          parapetB * crownAO * 0.94
+        );
+        emitRingStrip(
+          roofAcc,
+          tier1Ring,
+          crownInner,
+          crownParapetTopY,
+          true,
+          ROOF_UV_SCALE,
+          undefined,
+          parapetR * crownAO * 1.04,
+          parapetG * crownAO * 1.04,
+          parapetB * crownAO * 1.04,
+          parapetR * crownAO * 0.94,
+          parapetG * crownAO * 0.94,
+          parapetB * crownAO * 0.94
+        );
+      }
 
-      emitFacadeShaftWalls(facadeAcc, tier2Ring, crownY, roofY, styleMetrics);
+      emitFacadeShaftWalls(
+        facadeAcc,
+        tier2Ring,
+        crownY,
+        roofY,
+        styleMetrics,
+        groundY,
+        podiumH,
+        facadeR,
+        facadeG,
+        facadeB,
+        hasBeveledRoofCornice ? 2.0 : 1.35,
+        1.8
+      );
 
       topRing = tier2Ring;
       topTris = tier2Tris;
       topArea = tier2Area;
     } else {
-      emitFacadeShaftWalls(facadeAcc, tier1Ring, setbackY, roofY, styleMetrics);
+      emitFacadeShaftWalls(
+        facadeAcc,
+        tier1Ring,
+        setbackY,
+        roofY,
+        styleMetrics,
+        groundY,
+        podiumH,
+        facadeR,
+        facadeG,
+        facadeB,
+        hasBeveledRoofCornice ? 2.0 : 1.35,
+        2.0
+      );
       topRing = tier1Ring;
       topTris = tier1Tris;
       topArea = tier1Area;
@@ -1517,30 +2801,108 @@ function compileBuilding(
     topCx = tCx;
     topCz = tCz;
   } else {
-    emitFacadeShaftWalls(facadeAcc, ring, podiumTopY, roofY, styleMetrics);
+    const shaftUnderShadow = hasBeveledRoofCornice ? 2.0 : height >= 24.0 ? 1.45 : 1.15;
+    emitFacadeShaftWalls(
+      facadeAcc,
+      ring,
+      podiumTopY,
+      roofY,
+      styleMetrics,
+      groundY,
+      podiumH,
+      facadeR,
+      facadeG,
+      facadeB,
+      shaftUnderShadow,
+      0.0
+    );
   }
 
   // --------------------------------------------------------------------------
-  // 3. Roof Deck & 0.9m Raised Rooftop Parapet Lip with Coping Crown
+  // 3. Recessed Dark Rooftop Tar Deck, Raised Parapets & Protruding Beveled Crown Cornices
   // --------------------------------------------------------------------------
-  emitRingCap(roofAcc, topRing, roofY, true, ROOF_UV_SCALE, topTris);
+  const roofAO = computeStreetCanyonAO(roofY, groundY, podiumH);
+  emitRingCap(
+    roofAcc,
+    topRing,
+    roofY,
+    true,
+    ROOF_UV_SCALE,
+    topTris,
+    roofDeckR * roofAO,
+    roofDeckG * roofAO,
+    roofDeckB * roofAO
+  );
 
   const topFrame = computeDominantFrame(topRing, topCx, topCz);
   const topMinSpan = Math.min(topFrame.obbW, topFrame.obbD);
 
   const parapetH = 0.9;
-  const parapetTopY = roofY + parapetH;
+  let parapetTopY = roofY + parapetH;
   const parapetThick = clamp(topMinSpan * 0.07, 0.24, 0.46);
   const innerParapetRing = offsetRingSafe(topRing, -parapetThick, topCx, topCz, 0.92);
   const hasCrownFlash = height >= 24.0 && topMinSpan >= 7.0;
 
-  if (hasCrownFlash) {
-    // Crisp projecting stone coping crown at top of parapet (zero hidden redundant caps!)
-    const copingOutRing = offsetRingSafe(topRing, 0.14, topCx, topCz, 1.015);
+  if (hasBeveledRoofCornice) {
+    // Protruding beveled cornice lip overhang (+0.45m outward) on Pre-War & Art Deco roofs
+    const corniceOutset = topMinSpan >= 4.5 ? 0.45 : clamp(topMinSpan * 0.095, 0.24, 0.45);
+    parapetTopY = emitBeveledCrownCornice(
+      corniceTargetAcc,
+      roofAcc,
+      topRing,
+      innerParapetRing,
+      roofY,
+      parapetH,
+      corniceOutset,
+      topArea,
+      topCx,
+      topCz,
+      useSandstoneCornice,
+      corniceR,
+      corniceG,
+      corniceB,
+      parapetR,
+      parapetG,
+      parapetB,
+      roofAO
+    );
+  } else if (hasCrownFlash) {
+    // Crisp projecting architectural coping crown on Mid-Century / Modern / Civic / Midtown towers
+    const copingOutRing = offsetRingSafe(topRing, 0.16, topCx, topCz, 1.016);
     const flashBotY = parapetTopY - 0.18;
-    const flashTopY = parapetTopY + 0.06;
-    emitRingWalls(roofAcc, topRing, roofY, flashBotY, roofY, true, ROOF_UV_SCALE, ROOF_UV_SCALE);
-    emitRingWalls(roofAcc, innerParapetRing, roofY, flashTopY, roofY, false, ROOF_UV_SCALE, ROOF_UV_SCALE);
+    const flashTopY = parapetTopY + 0.08;
+    emitRingWalls(
+      roofAcc,
+      topRing,
+      roofY,
+      flashBotY,
+      roofY,
+      true,
+      ROOF_UV_SCALE,
+      ROOF_UV_SCALE,
+      parapetR * roofAO * 0.86,
+      parapetG * roofAO * 0.86,
+      parapetB * roofAO * 0.86,
+      parapetR * roofAO * 0.76,
+      parapetG * roofAO * 0.76,
+      parapetB * roofAO * 0.76
+    );
+    emitRingWalls(
+      roofAcc,
+      innerParapetRing,
+      roofY,
+      flashTopY,
+      roofY,
+      false,
+      ROOF_UV_SCALE,
+      ROOF_UV_SCALE,
+      parapetR * roofAO * 0.58,
+      parapetG * roofAO * 0.58,
+      parapetB * roofAO * 0.58,
+      parapetR * roofAO * 0.94,
+      parapetG * roofAO * 0.94,
+      parapetB * roofAO * 0.94
+    );
     emitPodiumWalls(
       podiumAcc,
       copingOutRing,
@@ -1548,19 +2910,98 @@ function compileBuilding(
       flashTopY,
       PODIUM_CORNICE_V0,
       PODIUM_CORNICE_V1,
-      true
+      true,
+      corniceR * roofAO * 0.92,
+      corniceG * roofAO * 0.92,
+      corniceB * roofAO * 0.92,
+      corniceR * roofAO * 1.06,
+      corniceG * roofAO * 1.06,
+      corniceB * roofAO * 1.06
     );
-    emitRingStrip(podiumAcc, copingOutRing, topRing, flashBotY, false, 0.2, 0.97);
-    emitRingStrip(podiumAcc, copingOutRing, innerParapetRing, flashTopY, true, 0.2, 0.97);
+    emitRingStrip(
+      podiumAcc,
+      copingOutRing,
+      topRing,
+      flashBotY,
+      false,
+      0.2,
+      0.97,
+      corniceR * roofAO * 0.84,
+      corniceG * roofAO * 0.84,
+      corniceB * roofAO * 0.84,
+      corniceR * roofAO * 0.66,
+      corniceG * roofAO * 0.66,
+      corniceB * roofAO * 0.66
+    );
+    emitRingStrip(
+      podiumAcc,
+      copingOutRing,
+      innerParapetRing,
+      flashTopY,
+      true,
+      0.2,
+      0.97,
+      corniceR * roofAO * 1.06,
+      corniceG * roofAO * 1.06,
+      corniceB * roofAO * 1.06,
+      corniceR * roofAO * 0.94,
+      corniceG * roofAO * 0.94,
+      corniceB * roofAO * 0.94
+    );
+    parapetTopY = flashTopY;
   } else {
-    // Clean 0.9m rooftop parapet lip (outer wall, inner wall, horizontal top coping rim)
-    emitRingWalls(roofAcc, topRing, roofY, parapetTopY, roofY, true, ROOF_UV_SCALE, ROOF_UV_SCALE);
-    emitRingWalls(roofAcc, innerParapetRing, roofY, parapetTopY, roofY, false, ROOF_UV_SCALE, ROOF_UV_SCALE);
-    emitRingStrip(roofAcc, topRing, innerParapetRing, parapetTopY, true, ROOF_UV_SCALE);
+    // Clean 0.9m raised rooftop parapet lip framing recessed dark tar deck
+    emitRingWalls(
+      roofAcc,
+      topRing,
+      roofY,
+      parapetTopY,
+      roofY,
+      true,
+      ROOF_UV_SCALE,
+      ROOF_UV_SCALE,
+      parapetR * roofAO * 0.86,
+      parapetG * roofAO * 0.86,
+      parapetB * roofAO * 0.86,
+      parapetR * roofAO * 1.02,
+      parapetG * roofAO * 1.02,
+      parapetB * roofAO * 1.02
+    );
+    emitRingWalls(
+      roofAcc,
+      innerParapetRing,
+      roofY,
+      parapetTopY,
+      roofY,
+      false,
+      ROOF_UV_SCALE,
+      ROOF_UV_SCALE,
+      parapetR * roofAO * 0.58,
+      parapetG * roofAO * 0.58,
+      parapetB * roofAO * 0.58,
+      parapetR * roofAO * 0.94,
+      parapetG * roofAO * 0.94,
+      parapetB * roofAO * 0.94
+    );
+    emitRingStrip(
+      roofAcc,
+      topRing,
+      innerParapetRing,
+      parapetTopY,
+      true,
+      ROOF_UV_SCALE,
+      undefined,
+      parapetR * roofAO * 1.04,
+      parapetG * roofAO * 1.04,
+      parapetB * roofAO * 1.04,
+      parapetR * roofAO * 0.94,
+      parapetG * roofAO * 0.94,
+      parapetB * roofAO * 0.94
+    );
   }
 
   // --------------------------------------------------------------------------
-  // 4. Mechanical Penthouse (buildings >= 22m) aligned to Manhattan street grid
+  // 4. Sleek Rooftop Mechanical Penthouse with Tinted Louver Tops (buildings >= 22m)
   // --------------------------------------------------------------------------
   let hasPenthouse = false;
   let phCx = topCx;
@@ -1568,6 +3009,7 @@ function compileBuilding(
   let phW = 0;
   let phD = 0;
   let phH = 0;
+  let penthouseCrownTopY = roofY;
 
   if (height >= 22.0 && topArea >= 36.0 && topMinSpan >= 6.5) {
     const hRand = hashFloat(b.id * 73 + 11);
@@ -1604,49 +3046,147 @@ function compileBuilding(
     }
 
     if (hasPenthouse) {
-      // Main mechanical penthouse enclosure
-      roofAcc.addOrientedBox(phCx, phCz, roofY, roofY + phH, phW, phD, topFrame.angle, ROOF_UV_SCALE);
+      // Main mechanical penthouse enclosure with grounded roof-deck contact AO (0.66 -> 0.98)
+      roofAcc.addOrientedBox(
+        phCx,
+        phCz,
+        roofY,
+        roofY + phH,
+        phW,
+        phD,
+        topFrame.angle,
+        ROOF_UV_SCALE,
+        false,
+        pentWallR * roofAO * 0.66,
+        pentWallG * roofAO * 0.66,
+        pentWallB * roofAO * 0.66,
+        pentWallR * roofAO * 0.98,
+        pentWallG * roofAO * 0.98,
+        pentWallB * roofAO * 0.98,
+        roofDeckR * roofAO * 0.88,
+        roofDeckG * roofAO * 0.88,
+        roofDeckB * roofAO * 0.88
+      );
 
-      // Stepped roof cornice trim cap on top of penthouse
+      // Stepped architectural coping cornice cap on top of penthouse
+      const phCapTopY = roofY + phH + 0.24;
       roofAcc.addOrientedBox(
         phCx,
         phCz,
         roofY + phH - 0.12,
-        roofY + phH + 0.24,
-        phW + 0.3,
-        phD + 0.3,
+        phCapTopY,
+        phW + 0.34,
+        phD + 0.34,
         topFrame.angle,
         ROOF_UV_SCALE,
-        true
+        true,
+        parapetR * roofAO * 0.84,
+        parapetG * roofAO * 0.84,
+        parapetB * roofAO * 0.84,
+        parapetR * roofAO * 1.04,
+        parapetG * roofAO * 1.04,
+        parapetB * roofAO * 1.04,
+        parapetR * roofAO * 0.96,
+        parapetG * roofAO * 0.96,
+        parapetB * roofAO * 0.96
       );
 
-      // Architectural brushed-steel cooling louver collar band around upper mechanical level
-      const louverY0 = roofY + phH * 0.56;
+      // Tinted architectural brushed-metal cooling louver collar band around upper mechanical level
+      const louverY0 = roofY + phH * 0.54;
       const louverY1 = roofY + phH * 0.86;
       spireMetalAcc.addOrientedBox(
         phCx,
         phCz,
         louverY0,
         louverY1,
-        phW + 0.14,
-        phD + 0.14,
+        phW + 0.16,
+        phD + 0.16,
         topFrame.angle,
-        SPIRE_UV_SCALE
+        SPIRE_UV_SCALE,
+        true,
+        louverR * roofAO * 0.82,
+        louverG * roofAO * 0.82,
+        louverB * roofAO * 0.82,
+        louverR * roofAO * 1.00,
+        louverG * roofAO * 1.00,
+        louverB * roofAO * 1.00,
+        louverTopR * roofAO,
+        louverTopG * roofAO,
+        louverTopB * roofAO
       );
 
-      // Secondary elevator overrun bulkhead on tall towers >= 55m
+      // Sleek recessed tinted louver top crown / cooling-tower screen atop penthouse cap
+      const topLouverH = clamp(phH * 0.24, 0.78, 1.45);
+      const topLouverTopY = phCapTopY + topLouverH;
+      spireMetalAcc.addOrientedBox(
+        phCx,
+        phCz,
+        phCapTopY,
+        topLouverTopY,
+        phW * 0.84,
+        phD * 0.84,
+        topFrame.angle,
+        SPIRE_UV_SCALE,
+        false,
+        louverR * roofAO * 0.78,
+        louverG * roofAO * 0.78,
+        louverB * roofAO * 0.78,
+        louverR * roofAO * 1.02,
+        louverG * roofAO * 1.02,
+        louverB * roofAO * 1.02,
+        louverTopR * roofAO * 0.94,
+        louverTopG * roofAO * 0.94,
+        louverTopB * roofAO * 0.94
+      );
+      penthouseCrownTopY = topLouverTopY;
+
+      // Secondary elevator overrun bulkhead with tinted metallic louver cap on tall towers >= 55m
       if (height >= 55.0 && phW >= 6.0 && phD >= 5.0) {
-        const bulkH = clamp(phH * 0.45, 1.8, 3.2);
+        const bulkH = clamp(phH * 0.42, 1.7, 3.0);
+        const bulkTopY = topLouverTopY + bulkH;
         roofAcc.addOrientedBox(
           phCx,
           phCz,
-          roofY + phH + 0.24,
-          roofY + phH + 0.24 + bulkH,
-          phW * 0.52,
-          phD * 0.52,
+          topLouverTopY,
+          bulkTopY,
+          phW * 0.50,
+          phD * 0.50,
           topFrame.angle,
-          ROOF_UV_SCALE
+          ROOF_UV_SCALE,
+          false,
+          pentWallR * roofAO * 0.76,
+          pentWallG * roofAO * 0.76,
+          pentWallB * roofAO * 0.76,
+          pentWallR * roofAO * 1.00,
+          pentWallG * roofAO * 1.00,
+          pentWallB * roofAO * 1.00,
+          parapetR * roofAO * 0.96,
+          parapetG * roofAO * 0.96,
+          parapetB * roofAO * 0.96
         );
+        // Tinted metallic louver cap crowning the overrun bulkhead
+        const bulkCapTopY = bulkTopY + 0.32;
+        spireMetalAcc.addOrientedBox(
+          phCx,
+          phCz,
+          bulkTopY,
+          bulkCapTopY,
+          phW * 0.54,
+          phD * 0.54,
+          topFrame.angle,
+          SPIRE_UV_SCALE,
+          true,
+          louverR * roofAO * 0.86,
+          louverG * roofAO * 0.86,
+          louverB * roofAO * 0.86,
+          louverR * roofAO * 1.04,
+          louverG * roofAO * 1.04,
+          louverB * roofAO * 1.04,
+          louverTopR * roofAO,
+          louverTopG * roofAO,
+          louverTopB * roofAO
+        );
+        penthouseCrownTopY = bulkCapTopY;
       }
     }
   }
@@ -1657,53 +3197,61 @@ function compileBuilding(
   if ((b.flags & FLAG_SPIRE) !== 0) {
     const spireX = hasPenthouse ? phCx : topCx;
     const spireZ = hasPenthouse ? phCz : topCz;
-    const spireBaseY = hasPenthouse ? roofY + phH + 0.22 : roofY;
+    const spireBaseY = hasPenthouse ? penthouseCrownTopY : roofY;
     const spireH = clamp(height * (0.18 + hashFloat(b.id * 131) * 0.08), 18.0, 52.0);
     const baseR = clamp(topMinSpan * 0.055, 0.85, 2.1);
 
-    // Tier 1: Steel structural base pedestal + flange ring
+    // Tier 1: Steel structural base pedestal + flange ring (subtle contact AO at base)
     const t1Y = spireBaseY + spireH * 0.12;
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, spireBaseY, t1Y, baseR, baseR * 0.72,
-      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, 0
+      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, 0,
+      0.82, 0.83, 0.85, 1.0, 1.0, 1.0
     );
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, t1Y - 0.35, t1Y + 0.25, baseR * 0.92, baseR * 0.86,
-      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.12
+      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.12,
+      0.92, 0.93, 0.95, 1.02, 1.02, 1.04
     );
 
     // Tier 2: Lower broadcast mast shaft + 2 microwave/maintenance gallery collars
     const t2Y = spireBaseY + spireH * 0.48;
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, t1Y, t2Y, baseR * 0.64, baseR * 0.35,
-      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, spireH * 0.12
+      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, spireH * 0.12,
+      0.96, 0.97, 0.99, 1.02, 1.02, 1.04
     );
     const ring1Y = spireBaseY + spireH * 0.28;
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, ring1Y - 0.22, ring1Y + 0.22, baseR * 0.78, baseR * 0.74,
-      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.28
+      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.28,
+      0.94, 0.95, 0.97, 1.02, 1.02, 1.04
     );
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, t2Y - 0.25, t2Y + 0.22, baseR * 0.62, baseR * 0.56,
-      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.48
+      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.48,
+      0.94, 0.95, 0.97, 1.02, 1.02, 1.04
     );
 
     // Tier 3: Upper tapered antenna mast + aviation beacon collar
     const t3Y = spireBaseY + spireH * 0.84;
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, t2Y, t3Y, baseR * 0.30, baseR * 0.12,
-      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, spireH * 0.48
+      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, spireH * 0.48,
+      0.98, 0.99, 1.0, 1.04, 1.04, 1.06
     );
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, t3Y - 0.18, t3Y + 0.18, baseR * 0.28, baseR * 0.24,
-      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.84
+      SPIRE_RADIAL_SEGMENTS, true, true, SPIRE_UV_SCALE, spireH * 0.84,
+      0.98, 0.99, 1.0, 1.04, 1.04, 1.06
     );
 
     // Tier 4: Lightning needle finial
     const tipY = spireBaseY + spireH;
     spireMetalAcc.addTaperedCylinder(
       spireX, spireZ, t3Y, tipY, baseR * 0.10, 0.035,
-      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, spireH * 0.84
+      SPIRE_RADIAL_SEGMENTS, false, true, SPIRE_UV_SCALE, spireH * 0.84,
+      1.0, 1.0, 1.02, 1.06, 1.06, 1.08
     );
 
     // High-altitude spire point-launch / perch target
@@ -1867,7 +3415,9 @@ function compileBuilding(
         height: bh,
       });
 
-      // Structural steel mounting bracket behind each billboard
+      // Structural steel mounting bracket behind each billboard (dark gunmetal steel + Height-AO)
+      const boardBotAO = computeStreetCanyonAO(boardCenterY - bh * 0.5, groundY, podiumH);
+      const boardTopAO = computeStreetCanyonAO(boardCenterY + bh * 0.5, groundY, podiumH);
       spireMetalAcc.addOrientedBox(
         wall.midX + wall.nx * 0.18,
         wall.midZ + wall.nz * 0.18,
@@ -1877,7 +3427,13 @@ function compileBuilding(
         0.34,
         rotY,
         SPIRE_UV_SCALE,
-        true
+        true,
+        0.58 * boardBotAO,
+        0.60 * boardBotAO,
+        0.64 * boardBotAO,
+        0.62 * boardTopAO,
+        0.64 * boardTopAO,
+        0.68 * boardTopAO
       );
 
       // Stacked upper spectacular LED display on tall Times Square canyon facades
@@ -1894,6 +3450,8 @@ function compileBuilding(
             width: bw2,
             height: bh2,
           });
+          const upperBotAO = computeStreetCanyonAO(upperY - bh2 * 0.5, groundY, podiumH);
+          const upperTopAO = computeStreetCanyonAO(upperY + bh2 * 0.5, groundY, podiumH);
           spireMetalAcc.addOrientedBox(
             wall.midX + wall.nx * 0.18,
             wall.midZ + wall.nz * 0.18,
@@ -1903,7 +3461,13 @@ function compileBuilding(
             0.34,
             rotY,
             SPIRE_UV_SCALE,
-            true
+            true,
+            0.58 * upperBotAO,
+            0.60 * upperBotAO,
+            0.64 * upperBotAO,
+            0.62 * upperTopAO,
+            0.64 * upperTopAO,
+            0.68 * upperTopAO
           );
         }
       }
@@ -2672,6 +4236,13 @@ function compileParks(
 // Public Entry Point
 // ============================================================================
 
+function ensureVertexColorsEnabled(mat: THREE.MeshStandardMaterial | undefined): void {
+  if (mat && !mat.vertexColors) {
+    mat.vertexColors = true;
+    mat.needsUpdate = true;
+  }
+}
+
 export function buildTileGeometry(
   tile: TileData,
   mats: ArchitectureMaterialSet,
@@ -2679,6 +4250,15 @@ export function buildTileGeometry(
 ): BuiltTileAssets {
   const group = new THREE.Group();
   group.name = `tile_${tile.tx}_${tile.tz}`;
+
+  // Seamlessly enable vertexColors on building style, podium, roof, and penthouse/spire metal materials
+  // so per-building architectural tint + Street-Canyon Height-AO work natively alongside pbrArchitectureAtlas.ts
+  for (let s = 0; s < mats.styles.length; s++) {
+    ensureVertexColorsEnabled(mats.styles[s]);
+  }
+  ensureVertexColorsEnabled(mats.podium);
+  ensureVertexColorsEnabled(mats.roof);
+  ensureVertexColorsEnabled(mats.spireMetal);
 
   const colliders: BuildingCollider[] = [];
   const waterTowerSpots: PropPlacement[] = [];
@@ -2695,13 +4275,13 @@ export function buildTileGeometry(
   const pCount = tile.parks.length;
 
   const facadeAccs: GeometryAccumulator[] = new Array(BUILDING_STYLE_COUNT);
-  const perStyleEst = Math.max(64, Math.ceil(bCount * 10));
+  const perStyleEst = Math.max(64, Math.ceil(bCount * 22));
   for (let s = 0; s < BUILDING_STYLE_COUNT; s++) {
-    facadeAccs[s] = new GeometryAccumulator(perStyleEst, perStyleEst * 2);
+    facadeAccs[s] = new GeometryAccumulator(perStyleEst, perStyleEst * 2, true);
   }
-  const podiumAcc = new GeometryAccumulator(Math.max(128, bCount * 24), Math.max(256, bCount * 48));
-  const roofAcc = new GeometryAccumulator(Math.max(128, bCount * 28), Math.max(256, bCount * 56));
-  const spireMetalAcc = new GeometryAccumulator(Math.max(128, bCount * 8), Math.max(256, bCount * 16));
+  const podiumAcc = new GeometryAccumulator(Math.max(128, bCount * 32), Math.max(256, bCount * 64), true);
+  const roofAcc = new GeometryAccumulator(Math.max(128, bCount * 32), Math.max(256, bCount * 64), true);
+  const spireMetalAcc = new GeometryAccumulator(Math.max(128, bCount * 16), Math.max(256, bCount * 32), true);
   const streetAcc = new GeometryAccumulator(Math.max(128, sCount * 16), Math.max(256, sCount * 24));
   const markingsAcc = new GeometryAccumulator(Math.max(64, sCount * 12), Math.max(128, sCount * 18), true);
   const parkGrassAcc = new GeometryAccumulator(Math.max(64, pCount * 48), Math.max(128, pCount * 96));

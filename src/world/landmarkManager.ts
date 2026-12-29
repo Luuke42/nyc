@@ -52,7 +52,7 @@ export interface LandmarkColliderRegistrar {
 // ---------------------------------------------------------------------------
 
 type MaterialSurfaceClass = 'glass' | 'metal' | 'masonry';
-type EmissiveCategory = 'billboard' | 'crown' | 'window' | 'torch';
+type EmissiveCategory = 'billboard' | 'hero-crown' | 'crown' | 'window' | 'torch';
 
 interface TunedMaterialEntry {
   material: THREE.MeshStandardMaterial;
@@ -65,6 +65,7 @@ interface TunedEmissiveEntry {
   material: THREE.MeshStandardMaterial;
   category: EmissiveCategory;
   baseEmissiveIntensity: number;
+  currentScale: number;
 }
 
 interface TunedBeaconMaterialEntry {
@@ -99,6 +100,7 @@ interface LandmarkHaloRig {
   flickerSpeed: number;
   flickerAmount: number;
   phase: number;
+  dayFloor: number;
 }
 
 interface LoadedLandmarkRecord {
@@ -148,6 +150,28 @@ const DEFAULT_LANDMARK_DRAW_DISTANCE_M = 16000;
 const LANDMARK_SHADOW_CAST_DISTANCE_M = 900;
 const LANDMARK_SHADOW_CAST_DISTANCE_SQ =
   LANDMARK_SHADOW_CAST_DISTANCE_M * LANDMARK_SHADOW_CAST_DISTANCE_M;
+
+// PS5 PBR Calibration Constants across all 16 Manhattan Landmarks
+const HERO_GLASS_ENVMAP_INTENSITY = 1.85;
+const CLASSIC_GLASS_ENVMAP_INTENSITY = 1.74;
+const MIN_METALLIC_ROUGHNESS = 0.2;
+const MAX_METALLIC_ENVMAP_INTENSITY = 1.28;
+
+const HERO_REFLECTIVE_GLASS_LANDMARKS = new Set<string>([
+  'one_wtc',
+  'one_vanderbilt',
+  'hudson_yards',
+  'wtc_oculus',
+]);
+
+const HERO_NIGHT_CROWN_LANDMARKS = new Set<string>([
+  'empire_state',
+  'chrysler_building',
+  'one_vanderbilt',
+  'one_wtc',
+  'statue_of_liberty',
+  'wtc_oculus',
+]);
 
 // Bitflags matching spatialFormat.ts BuildingRecord.flags
 const FLAG_SETBACK = 1;
@@ -544,8 +568,17 @@ function classifyEmissiveCategory(
     name.includes('lantern') ||
     name.includes('flood') ||
     name.includes('uplight') ||
+    name.includes('spire') ||
+    name.includes('whitelit') ||
+    name.includes('finial') ||
     name.includes('glow')
   ) {
+    if (
+      HERO_NIGHT_CROWN_LANDMARKS.has(landmarkId) &&
+      !name.includes('ticketwindow')
+    ) {
+      return 'hero-crown';
+    }
     return 'crown';
   }
   return 'window';
@@ -556,10 +589,12 @@ function classifySurfaceClass(mat: THREE.MeshStandardMaterial): MaterialSurfaceC
   if (
     mat.transparent ||
     name.includes('glass') ||
+    name.includes('glazing') ||
     name.includes('window') ||
     name.includes('atrium') ||
     name.includes('prism') ||
-    name.includes('skylight')
+    name.includes('skylight') ||
+    name.includes('shimmerwater')
   ) {
     return 'glass';
   }
@@ -763,12 +798,12 @@ export class LandmarkManager {
       this.lastWetness = wetness;
       this.lastSunIntensity = sunInt;
 
-      // Dynamic PBR envMapIntensity & rain wetness tuning across glass, metal, and masonry
+      // PS5 Dynamic PBR envMapIntensity & wetness calibration across glass, metal, and masonry
       const sunNorm = Math.min(1, sunInt / 3.4);
-      const glassEnvScale = 0.78 + 0.34 * sunNorm + 0.22 * wetness;
-      const metalEnvScale = 0.72 + 0.36 * sunNorm + 0.12 * wetness;
-      const masonryEnvScale = 0.72 + 0.25 * sunNorm + 0.55 * wetness;
-      const wetRoughFactor = 1.0 - wetness * 0.26;
+      const glassEnvScale = 0.84 + 0.22 * sunNorm + 0.18 * wetness;
+      const metalEnvScale = 0.78 + 0.32 * sunNorm + 0.12 * wetness;
+      const masonryEnvScale = 0.76 + 0.24 * sunNorm + 0.52 * wetness;
+      const wetRoughFactor = 1.0 - wetness * 0.28;
 
       const tuned = this.tunedMaterials;
       for (let i = 0; i < tuned.length; i++) {
@@ -777,19 +812,25 @@ export class LandmarkManager {
         if (entry.surfaceClass === 'glass') {
           mat.envMapIntensity = entry.baseEnvMapIntensity * glassEnvScale;
         } else if (entry.surfaceClass === 'metal') {
-          // Keep brushed steel/chrome crowns crisp without specular whiteout at dawn/sunset
-          mat.envMapIntensity = Math.min(1.25, entry.baseEnvMapIntensity * metalEnvScale);
+          // Keep metallic architectural highlights crisp & gleaming without blowing out,
+          // while strictly enforcing metallic roughness >= 0.20 across all presets
+          mat.envMapIntensity = Math.min(
+            MAX_METALLIC_ENVMAP_INTENSITY,
+            entry.baseEnvMapIntensity * metalEnvScale
+          );
           const minMetalRough = mat.roughnessMap
-            ? Math.max(0.22, entry.baseRoughness * 0.92)
-            : 0.22;
+            ? Math.max(0.92, entry.baseRoughness * 0.92)
+            : MIN_METALLIC_ROUGHNESS;
           mat.roughness = Math.max(minMetalRough, entry.baseRoughness * (1.0 - wetness * 0.08));
         } else {
           mat.envMapIntensity = entry.baseEnvMapIntensity * masonryEnvScale;
-          mat.roughness = Math.max(0.18, entry.baseRoughness * wetRoughFactor);
+          mat.roughness = Math.max(0.2, entry.baseRoughness * wetRoughFactor);
         }
       }
 
-      // Scale interior window glow, crown uplight bands, and Times Square LEDs with nightEmissive
+      // PS5 Night Illumination Pass: smooth S-curve ramp for iconic NYC skyline crowns,
+      // Statue of Liberty torch, Times Square LEDs, and lit interior office windows
+      const nightEase = night * night * (3.0 - 2.0 * night);
       const emis = this.emissiveMaterials;
       for (let i = 0; i < emis.length; i++) {
         const entry = emis[i];
@@ -800,21 +841,38 @@ export class LandmarkManager {
             mult = 0.85 + 0.65 * night;
             break;
           case 'torch':
-            // Lady Liberty golden torch flame visible day & radiant at dusk/night
-            mult = 0.55 + 1.45 * night;
+            // Lady Liberty 24k gilded torch flame glows warmly day & radiantly at dusk/night
+            mult = 0.62 + 2.15 * night;
+            break;
+          case 'hero-crown':
+            // Iconic ESB spire/crown, Chrysler sunburst, One Vanderbilt golden lantern,
+            // One WTC beacon, Liberty lantern & Oculus interior smoothly ignite with nightEmissive
+            mult = 0.1 + 1.55 * nightEase;
             break;
           case 'crown':
-            // Architectural crown beacons & uplight bands ramp smoothly toward night
-            // without over-blooming brushed steel crowns at dawn
-            mult = 0.12 + 1.18 * night * night;
+            // Secondary architectural accent crowns & bridge necklace lights
+            mult = 0.1 + 1.32 * nightEase;
             break;
           case 'window':
           default:
             // Lit interior skyscraper windows
-            mult = 0.08 + 1.28 * night;
+            mult = 0.06 + 1.34 * night;
             break;
         }
+        entry.currentScale = mult;
         entry.material.emissiveIntensity = entry.baseEmissiveIntensity * mult;
+      }
+    }
+
+    // Subtle living organic flame shimmer on Statue of Liberty's 24k gilded torch emissive
+    const torchShimmer =
+      1.0 + Math.sin(time * 6.8) * 0.065 + Math.sin(time * 11.3 + 1.4) * 0.035;
+    const emisAll = this.emissiveMaterials;
+    for (let i = 0; i < emisAll.length; i++) {
+      const entry = emisAll[i];
+      if (entry.category === 'torch') {
+        entry.material.emissiveIntensity =
+          entry.baseEmissiveIntensity * entry.currentScale * torchShimmer;
       }
     }
 
@@ -848,9 +906,10 @@ export class LandmarkManager {
     }
 
     // Animate curated night landmark architectural floodlights (zero-shadow PointLights)
-    // Quadratic dusk-to-night ramp prevents harsh close-range crown washout during golden hour & dawn.
-    const floodT = Math.max(0, (night - 0.28) / 0.72);
-    const floodGain = floodT * floodT;
+    // Smooth dusk-to-night S-curve prevents harsh washout at golden hour & dawn while illuminating
+    // Empire State, Chrysler, One Vanderbilt, One WTC, Rockefeller, Times Square & Lady Liberty at night.
+    const floodT = Math.max(0, Math.min(1, (night - 0.24) / 0.76));
+    const floodGain = floodT * floodT * (3.0 - 2.0 * floodT);
     const lights = this.floodlights;
     for (let i = 0; i < lights.length; i++) {
       const fl = lights[i];
@@ -863,8 +922,9 @@ export class LandmarkManager {
       fl.light.visible = intensity > 0.05;
     }
 
-    // Animate soft additive architectural crown glow halos (Empire State, Chrysler, One WTC, Torch)
-    const haloGain = Math.max(0, (night - 0.22) / 0.78);
+    // Animate soft additive architectural crown glow halos (ESB, Chrysler, One Vanderbilt, One WTC, Torch, Oculus)
+    const haloT = Math.max(0, Math.min(1, (night - 0.18) / 0.82));
+    const haloNightCurve = haloT * haloT * (3.0 - 2.0 * haloT);
     const halos = this.crownHalos;
     for (let i = 0; i < halos.length; i++) {
       const h = halos[i];
@@ -872,7 +932,8 @@ export class LandmarkManager {
         h.flickerAmount > 0
           ? 1.0 + Math.sin(time * h.flickerSpeed + h.phase) * h.flickerAmount
           : 1.0;
-      const op = h.baseOpacity * haloGain * flicker;
+      const effectiveGain = h.dayFloor + (1.0 - h.dayFloor) * haloNightCurve;
+      const op = h.baseOpacity * effectiveGain * flicker;
       h.material.opacity = op;
       h.sprite.visible = op > 0.015;
       if (h.sprite.visible && h.flickerAmount > 0) {
@@ -1175,12 +1236,24 @@ export class LandmarkManager {
     const matName = (mat.name || '').toLowerCase();
     let baseEnvMapIntensity: number;
     if (surfaceClass === 'glass') {
-      baseEnvMapIntensity = 1.65;
+      // PS5 Reflective Architectural Glass Calibration:
+      // 1.85 envMapIntensity on One WTC, One Vanderbilt, 30 Hudson Yards & Oculus skylight
+      // for crisp specular skyscraper reflections; 1.74 on classic landmark glazing.
+      if (HERO_REFLECTIVE_GLASS_LANDMARKS.has(pl.def.id)) {
+        baseEnvMapIntensity = HERO_GLASS_ENVMAP_INTENSITY;
+      } else if (matName.includes('shimmerwater')) {
+        baseEnvMapIntensity = 1.68;
+      } else {
+        baseEnvMapIntensity = CLASSIC_GLASS_ENVMAP_INTENSITY;
+      }
+      if (!mat.roughnessMap) {
+        mat.roughness = Math.max(0.06, Math.min(0.24, mat.roughness));
+      }
     } else if (surfaceClass === 'metal') {
-      // Tone down overly bright mirror-like glare on metallic landmark crowns
-      // (One WTC brushed stainless communication ring, Chrysler Nirosta steel, etc.):
-      // enforce roughness >= 0.22 (boosting scalar multiplier when baked roughnessMap is low)
-      // and cap envMapIntensity <= 1.25 across all lighting presets.
+      // PS5 Metallic Specular Calibration:
+      // Guarantee effective roughness >= 0.20 at both material AND texel level (even with baked
+      // roughnessMaps in rain) and cap envMapIntensity <= 1.28 so sun highlights gleam cleanly
+      // across Chrysler Nirosta steel, One WTC stainless, Vessel copper & bridge cables without blowing out.
       const isBrushedCrownMetal =
         mat.metalness >= 0.72 ||
         matName.includes('stainless') ||
@@ -1188,20 +1261,38 @@ export class LandmarkManager {
         matName.includes('nirosta') ||
         matName.includes('steel') ||
         matName.includes('aluminum') ||
-        matName.includes('silver');
+        matName.includes('silver') ||
+        matName.includes('copper') ||
+        matName.includes('bronze') ||
+        matName.includes('gold');
       if (mat.roughnessMap) {
         mat.roughness = isBrushedCrownMetal
-          ? Math.max(1.25, mat.roughness)
-          : Math.max(0.95, mat.roughness);
+          ? Math.max(1.16, mat.roughness)
+          : Math.max(0.96, mat.roughness);
+        // Shared zero-uniform GLSL roughness floor clamp (1 cached program variant across all metallic landmarks)
+        mat.customProgramCacheKey = () => 'nyc-landmark-metal-rough-floor-v1';
+        mat.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>\nroughnessFactor = max(roughnessFactor, 0.20);`
+          );
+        };
       } else {
-        mat.roughness = Math.max(0.24, mat.roughness);
+        mat.roughness = Math.max(MIN_METALLIC_ROUGHNESS, mat.roughness);
       }
-      baseEnvMapIntensity = isBrushedCrownMetal ? 0.90 : 0.98;
+      baseEnvMapIntensity = isBrushedCrownMetal ? 1.02 : 0.96;
     } else {
-      baseEnvMapIntensity = 0.56;
+      const isGlazedStone =
+        matName.includes('glazed') ||
+        matName.includes('marble') ||
+        matName.includes('travertine') ||
+        matName.includes('granite');
+      baseEnvMapIntensity = isGlazedStone ? 0.76 : 0.62;
     }
     mat.envMapIntensity =
-      surfaceClass === 'metal' ? Math.min(1.25, baseEnvMapIntensity) : baseEnvMapIntensity;
+      surfaceClass === 'metal'
+        ? Math.min(MAX_METALLIC_ENVMAP_INTENSITY, baseEnvMapIntensity)
+        : baseEnvMapIntensity;
 
     this.tunedMaterials.push({
       material: mat,
@@ -1227,6 +1318,7 @@ export class LandmarkManager {
         material: mat,
         category: emissiveCat,
         baseEmissiveIntensity: mat.emissiveIntensity,
+        currentScale: 1.0,
       });
     }
   }
@@ -1253,10 +1345,12 @@ export class LandmarkManager {
         this.addProceduralBeacon(container, -1.45, 428.15, 0, 0.24, 7.5, 0.2, 2.2);
         this.addProceduralBeacon(container, 0, 428.15, 1.45, 0.24, 7.5, 0.2, 2.2);
         this.addProceduralBeacon(container, 0, 428.15, -1.45, 0.24, 7.5, 0.2, 2.2);
-        // Iconic ESB warm golden-white Art Deco crown floodlights & sky glow halos
-        this.addLandmarkFloodlight(container, 0, 386, 0, 0xffdfb0, 3800, 165, 0, 0, 0);
-        this.addCrownHalo(container, 0, 396, 0, 0xffe4b8, 0.52, 72, 0, 0, 0);
-        this.addCrownHalo(container, 0, 372, 0, 0xffd290, 0.36, 86, 0, 0, 0);
+        // Iconic ESB warm golden-amber Art Deco crown floodlight + crisp white mooring-mast spire floodlight
+        this.addLandmarkFloodlight(container, 0, 374, 0, 0xffcf82, 4400, 175, 0, 0, 0);
+        this.addLandmarkFloodlight(container, 0, 404, 0, 0xfff0d4, 3800, 160, 0, 0, 0);
+        this.addCrownHalo(container, 0, 372, 0, 0xffc978, 0.44, 92, 0, 0, 0);
+        this.addCrownHalo(container, 0, 392, 0, 0xffe8c0, 0.58, 76, 0, 0, 0);
+        this.addCrownHalo(container, 0, 414, 0, 0xfff2dc, 0.4, 52, 0, 0, 0);
         break;
       }
 
@@ -1277,15 +1371,19 @@ export class LandmarkManager {
       case 'chrysler_building': {
         // Primary FAA red pulse beacon at exact 318.9m Nirosta needle tip
         this.addProceduralBeacon(container, 0, Math.max(318.8, maxY) + 0.12, 0, 0.45, 15, 1.7, 2.4);
-        // Golden champagne Art Deco sunburst crown floodlight & halo
-        this.addLandmarkFloodlight(container, 0, 274, 0, 0xffd892, 3000, 140, 0, 0, 0);
-        this.addCrownHalo(container, 0, 274, 0, 0xffdca0, 0.48, 66, 0, 0, 0);
+        // Luminous golden-champagne triangular sunburst Art Deco crown floodlight & layered halos
+        this.addLandmarkFloodlight(container, 0, 276, 0, 0xffd98a, 4200, 155, 0, 0, 0);
+        this.addCrownHalo(container, 0, 266, 0, 0xffd688, 0.48, 74, 0, 0, 0);
+        this.addCrownHalo(container, 0, 286, 0, 0xffe5a8, 0.54, 58, 0, 0, 0);
         break;
       }
 
       case 'one_vanderbilt': {
         this.addProceduralBeacon(container, 0, Math.max(426.9, maxY) + 0.15, 0, 0.48, 16, 2.4, 2.3);
-        this.addCrownHalo(container, 0, 386, 0, 0xe8f3ff, 0.46, 64, 0, 0, 0);
+        // Iconic One Vanderbilt golden diagonal glass-fin lantern crown floodlight & warm spire halos
+        this.addLandmarkFloodlight(container, 0, 380, 0, 0xffd478, 3900, 155, 0, 0, 0);
+        this.addCrownHalo(container, 0, 380, 0, 0xffd880, 0.58, 70, 0, 0, 0);
+        this.addCrownHalo(container, 0, 408, 0, 0xfff4dc, 0.36, 44, 0, 0, 0);
         break;
       }
 
@@ -1311,6 +1409,12 @@ export class LandmarkManager {
         break;
       }
 
+      case 'wtc_oculus': {
+        // Soft warm interior skylight radiance rising through Calatrava's translucent spine at night
+        this.addCrownHalo(container, 0, 26.0, 0, 0xffe6bc, 0.36, 56, 0, 0, 0);
+        break;
+      }
+
       case 'woolworth_building': {
         this.addProceduralBeacon(container, 0, Math.max(241.3, maxY) + 0.15, 10.0, 0.36, 12, 4.1, 2.5);
         this.addCrownHalo(container, 0, 206, 10.0, 0xffe2a8, 0.40, 48, 0, 0, 0);
@@ -1318,32 +1422,47 @@ export class LandmarkManager {
       }
 
       case 'statue_of_liberty': {
-        // Golden torch flame floodlight & subtle living flame flicker halo!
+        // Radiant warm golden-amber torch flame floodlight, layered living flame halos & subtle crown uplight
         const torchPos = this.findHighestPointLocal(modelRoot, -4.3, Math.max(92.0, maxY), 0.95);
         this.addLandmarkFloodlight(
           container,
           torchPos.x,
-          torchPos.y + 0.5,
+          torchPos.y + 0.6,
           torchPos.z,
-          0xffb84d,
-          2400,
-          95,
-          6.8,
-          0.12,
+          0xffb440,
+          3400,
+          125,
+          6.4,
+          0.11,
           0.5
         );
         this.addCrownHalo(
           container,
           torchPos.x,
-          torchPos.y + 0.4,
+          torchPos.y + 0.35,
           torchPos.z,
-          0xffc660,
-          0.72,
-          24,
-          7.4,
-          0.10,
-          1.1
+          0xffd978,
+          0.78,
+          18,
+          7.2,
+          0.11,
+          1.1,
+          0.22
         );
+        this.addCrownHalo(
+          container,
+          torchPos.x,
+          torchPos.y + 0.5,
+          torchPos.z,
+          0xffa638,
+          0.44,
+          38,
+          5.1,
+          0.07,
+          2.3,
+          0.14
+        );
+        this.addCrownHalo(container, 0, 79.5, 0, 0xffe2a8, 0.24, 26, 0, 0, 0);
         break;
       }
 
@@ -1619,7 +1738,8 @@ export class LandmarkManager {
     baseScale: number,
     flickerSpeed: number,
     flickerAmount: number,
-    phase: number
+    phase: number,
+    dayFloor = 0
   ): void {
     if (!this.crownHaloTex) return;
     const material = new THREE.SpriteMaterial({
@@ -1648,6 +1768,7 @@ export class LandmarkManager {
       flickerSpeed,
       flickerAmount,
       phase,
+      dayFloor,
     });
   }
 

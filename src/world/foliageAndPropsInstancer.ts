@@ -39,69 +39,69 @@ interface TreeSpeciesSpec {
 }
 
 const NYC_TREE_SPECIES: readonly TreeSpeciesSpec[] = [
-  // 0: London Planetree — iconic NYC boulevard & Central Park deep emerald
+  // 0: London Planetree — iconic NYC boulevard & Central Park deep forest green (#2d4a26)
   {
     name: 'London Planetree',
-    baseHex: 0x45863d,
-    parkHex: 0x357834,
-    hueJitter: 0.025,
-    satJitter: 0.09,
-    lightJitter: 0.08,
+    baseHex: 0x2d4a26,
+    parkHex: 0x284321,
+    hueJitter: 0.018,
+    satJitter: 0.06,
+    lightJitter: 0.05,
     heightAspect: 1.06,
     spreadScale: 1.06,
   },
-  // 1: Honeylocust — feathery sunlit Central Park olive-emerald
+  // 1: Honeylocust — feathery sunlit Central Park warm olive (#3e542a)
   {
     name: 'Honeylocust',
-    baseHex: 0x7aa43f,
-    parkHex: 0x5c8e35,
-    hueJitter: 0.028,
-    satJitter: 0.1,
-    lightJitter: 0.08,
+    baseHex: 0x3e542a,
+    parkHex: 0x374c25,
+    hueJitter: 0.02,
+    satJitter: 0.065,
+    lightJitter: 0.05,
     heightAspect: 0.98,
     spreadScale: 1.1,
   },
-  // 2: Pin Oak — deep stately forest-emerald canopy
+  // 2: Pin Oak — deep stately forest canopy (#263d22)
   {
     name: 'Pin Oak',
-    baseHex: 0x2b5f32,
-    parkHex: 0x23542b,
-    hueJitter: 0.022,
-    satJitter: 0.08,
-    lightJitter: 0.07,
+    baseHex: 0x263d22,
+    parkHex: 0x21361e,
+    hueJitter: 0.016,
+    satJitter: 0.055,
+    lightJitter: 0.045,
     heightAspect: 1.14,
     spreadScale: 1.02,
   },
-  // 3: Golden Ginkgo — luminous Manhattan & Central Park golden-maple amber
+  // 3: Golden Ginkgo — natural muted golden-ochre autumn accent (#7d7033)
   {
     name: 'Golden Ginkgo',
-    baseHex: 0xdfa92d,
-    parkHex: 0xd19c28,
-    hueJitter: 0.022,
-    satJitter: 0.08,
-    lightJitter: 0.07,
+    baseHex: 0x7d7033,
+    parkHex: 0x72662e,
+    hueJitter: 0.016,
+    satJitter: 0.06,
+    lightJitter: 0.048,
     heightAspect: 1.16,
     spreadScale: 0.96,
   },
-  // 4: Autumn Crimson Maple — rich Central Park burnished russet-maple
+  // 4: Autumn Crimson Maple — muted burgundy-russet autumn maple (#6b3424)
   {
     name: 'Autumn Crimson Maple',
-    baseHex: 0xc24626,
-    parkHex: 0xb64a22,
-    hueJitter: 0.028,
-    satJitter: 0.09,
-    lightJitter: 0.07,
+    baseHex: 0x6b3424,
+    parkHex: 0x602e20,
+    hueJitter: 0.018,
+    satJitter: 0.065,
+    lightJitter: 0.048,
     heightAspect: 1.08,
     spreadScale: 1.02,
   },
-  // 5: Flowering Pear — street spring blossom (harmonized into lush sunlit emerald/olive inside parks)
+  // 5: Ornamental Pear — natural soft sage street & park canopy (#374f30)
   {
-    name: 'Flowering Pear',
-    baseHex: 0xe6d8cd,
-    parkHex: 0x4b873b,
-    hueJitter: 0.03,
-    satJitter: 0.08,
-    lightJitter: 0.06,
+    name: 'Ornamental Pear',
+    baseHex: 0x374f30,
+    parkHex: 0x31472a,
+    hueJitter: 0.018,
+    satJitter: 0.055,
+    lightJitter: 0.045,
     heightAspect: 1.1,
     spreadScale: 0.96,
   },
@@ -496,10 +496,10 @@ function generateFoliageTextures(): PBRTextureBundle {
       const leafLen = 20 + r4 * 23;
       const leafWid = leafLen * (0.48 + (i % 5) * 0.06);
 
-      const shade = Math.round(138 + layer * 106 + (r3 - 0.5) * 24);
-      const rCh = clamp(Math.round(shade * 1.01), 110, 250);
-      const gCh = clamp(Math.round(shade * 1.03), 116, 252);
-      const bCh = clamp(Math.round(shade * 0.93), 102, 238);
+      const shade = Math.round(126 + layer * 118 + (r3 - 0.5) * 24);
+      const rCh = clamp(Math.round(shade * 1.0), 102, 248);
+      const gCh = clamp(Math.round(shade * 1.02), 108, 250);
+      const bCh = clamp(Math.round(shade * 0.94), 96, 236);
 
       const hVal = Math.round(85 + layer * 155);
 
@@ -2152,13 +2152,14 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
         uvArr[vi * 2] = 0.5 + Math.cos(a) * rUv;
         uvArr[vi * 2 + 1] = 0.5 + Math.sin(a) * rUv;
 
-        // Baked volumetric canopy Ambient Occlusion (sunlit upper crown tips, deep cool underside)
-        const heightAO = clamp((p.y - 1.0) / 1.48, 0, 1);
-        const radialAO = clamp(p.distanceTo(crownCenter) / 1.15, 0, 1);
-        const ao = 0.52 + heightAO * 0.36 + radialAO * 0.22;
-        colArr[vi * 3] = clamp(ao * 1.01, 0.44, 1.12);
-        colArr[vi * 3 + 1] = clamp(ao * 1.02, 0.46, 1.14);
-        colArr[vi * 3 + 2] = clamp(ao * 0.94, 0.42, 1.06);
+        // Subtle organic micro-lobe tonal variation (primary 0.55->1.05 vertical canopy self-shadowing
+        // AO is evaluated cleanly in linear shading space by the PS5 canopy shader without double-darkening)
+        const heightTint = clamp((p.y - 1.0) / 1.48, 0, 1);
+        const radialTint = clamp(p.distanceTo(crownCenter) / 1.15, 0, 1);
+        const microTone = 0.9 + heightTint * 0.08 + radialTint * 0.06;
+        colArr[vi * 3] = clamp(microTone * (0.97 + heightTint * 0.04), 0.84, 1.06);
+        colArr[vi * 3 + 1] = clamp(microTone * (0.99 + heightTint * 0.03), 0.86, 1.06);
+        colArr[vi * 3 + 2] = clamp(microTone * (1.01 - heightTint * 0.05), 0.84, 1.02);
         idxArr[vi] = vi;
       }
       tWrite++;
@@ -2202,12 +2203,12 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
         crownDir.subVectors(tmpV, crownCenter).normalize();
         cNorm.setXYZ(i, crownDir.x, crownDir.y, crownDir.z);
 
-        const heightAO = clamp((tmpV.y - 1.0) / 1.48, 0, 1);
-        const radialAO = clamp(tmpV.distanceTo(crownCenter) / 1.15, 0, 1);
-        const ao = 0.6 + heightAO * 0.32 + radialAO * 0.18;
-        cCol[i * 3] = clamp(ao * 1.02, 0.5, 1.12);
-        cCol[i * 3 + 1] = clamp(ao * 1.03, 0.52, 1.14);
-        cCol[i * 3 + 2] = clamp(ao * 0.95, 0.46, 1.06);
+        const heightTint = clamp((tmpV.y - 1.0) / 1.48, 0, 1);
+        const radialTint = clamp(tmpV.distanceTo(crownCenter) / 1.15, 0, 1);
+        const microTone = 0.92 + heightTint * 0.07 + radialTint * 0.05;
+        cCol[i * 3] = clamp(microTone * (0.98 + heightTint * 0.04), 0.86, 1.06);
+        cCol[i * 3 + 1] = clamp(microTone * (1.0 + heightTint * 0.03), 0.88, 1.06);
+        cCol[i * 3 + 2] = clamp(microTone * (1.0 - heightTint * 0.05), 0.84, 1.02);
       }
       card.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
       card.clearGroups();
@@ -2224,12 +2225,16 @@ function buildTreeCanopyGeometry(): THREE.BufferGeometry {
 }
 
 // ---------------------------------------------------------------------------
-// Vertex-Shader Wind Sway Injection (Zero Per-Frame Allocations)
+// PS5 Foliage Wind Sway + Subsurface Sun-Translucency + Canopy AO Shader
+// (Zero Per-Frame Allocations, 100% GLSL ES 3.00 / Adreno 740 / ANGLE Safe)
 // ---------------------------------------------------------------------------
 
 interface TreeWindUniforms {
   uWindTime: { value: number };
   uWindStrength: { value: number };
+  uSunDir: { value: THREE.Vector3 };
+  uSunColor: { value: THREE.Color };
+  uSunTranslucency: { value: number };
 }
 
 function attachTreeWindShader(
@@ -2242,6 +2247,20 @@ function attachTreeWindShader(
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = uniforms.uWindTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
+    if (isCanopy) {
+      shader.uniforms.uSunDir = uniforms.uSunDir;
+      shader.uniforms.uSunColor = uniforms.uSunColor;
+      shader.uniforms.uSunTranslucency = uniforms.uSunTranslucency;
+    }
+
+    const canopyVertDecl = isCanopy
+      ? /* glsl */ `
+      varying float vCanopyAO;
+      varying float vCanopyThinness;
+      varying vec3 vCanopyWorldPos;
+      varying vec3 vCanopyWorldNormal;
+      `
+      : '';
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -2249,6 +2268,7 @@ function attachTreeWindShader(
       #include <common>
       uniform float uWindTime;
       uniform float uWindStrength;
+      ${canopyVertDecl}
       `
     );
 
@@ -2258,6 +2278,13 @@ function attachTreeWindShader(
         float tipMask = smoothstep(0.18, 0.96, length(transformed.xz)) * smoothstep(0.75, 1.55, transformed.y);
         transformed.y += leafFlutter * 0.015 * tipMask * uWindStrength;
         transformed.x += leafFlutter * 0.012 * tipMask * uWindStrength;
+
+        // Vertical canopy self-shadowing AO (0.55 inside lower crown -> 1.05 sunlit outer tips)
+        float crownHeightT = clamp((position.y - 1.02) / 1.48, 0.0, 1.0);
+        float crownRadialT = clamp(length(position - vec3(0.0, 1.52, 0.0)) / 1.18, 0.0, 1.0);
+        float canopyExposure = clamp(crownHeightT * 0.68 + crownRadialT * 0.32, 0.0, 1.0);
+        vCanopyAO = mix(0.55, 1.05, canopyExposure);
+        vCanopyThinness = mix(0.22, 1.0, clamp(crownHeightT * 0.45 + crownRadialT * 0.55, 0.0, 1.0));
       `
       : '';
 
@@ -2281,6 +2308,79 @@ function attachTreeWindShader(
       ${flutterSnippet}
       `
     );
+
+    if (isCanopy) {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        /* glsl */ `
+        #include <project_vertex>
+        vec4 canopyWorldPos4 = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          canopyWorldPos4 = instanceMatrix * canopyWorldPos4;
+        #endif
+        canopyWorldPos4 = modelMatrix * canopyWorldPos4;
+        vCanopyWorldPos = canopyWorldPos4.xyz;
+
+        vec3 canopyLocalN = objectNormal;
+        #ifdef USE_INSTANCING
+          canopyLocalN = mat3(instanceMatrix) * canopyLocalN;
+        #endif
+        vec3 canopyWorldN = mat3(modelMatrix) * canopyLocalN;
+        float canopyWorldNLen = length(canopyWorldN);
+        vCanopyWorldNormal = canopyWorldNLen > 1e-5 ? (canopyWorldN / canopyWorldNLen) : vec3(0.0, 1.0, 0.0);
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uSunTranslucency;
+        varying float vCanopyAO;
+        varying float vCanopyThinness;
+        varying vec3 vCanopyWorldPos;
+        varying vec3 vCanopyWorldNormal;
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <aomap_fragment>',
+        /* glsl */ `
+        #include <aomap_fragment>
+        // PS5 Vertical Canopy Self-Shadowing AO (0.55 inside lower crown -> 1.05 sunlit outer tips)
+        float canopyAoClamped = clamp(vCanopyAO, 0.50, 1.10);
+        float canopyAoNorm = clamp((canopyAoClamped - 0.55) / 0.50, 0.0, 1.0);
+        reflectedLight.indirectDiffuse *= canopyAoClamped;
+        reflectedLight.indirectSpecular *= mix(0.48, 1.0, canopyAoNorm);
+        reflectedLight.directDiffuse *= mix(0.68, 1.05, canopyAoNorm);
+
+        // PS5 Subsurface Sun-Translucency Backlighting (organic golden Manhattanhenge foliage glow)
+        vec3 toCamVec = cameraPosition - vCanopyWorldPos;
+        float toCamLen = length(toCamVec);
+        vec3 viewDirW = toCamLen > 1e-5 ? (toCamVec / toCamLen) : vec3(0.0, 0.0, 1.0);
+        float sunDirLen = length(uSunDir);
+        vec3 sunDirW = sunDirLen > 1e-5 ? (uSunDir / sunDirLen) : vec3(0.0, 1.0, 0.0);
+        float worldNLen = length(vCanopyWorldNormal);
+        vec3 crownNormW = worldNLen > 1e-5 ? (vCanopyWorldNormal / worldNLen) : vec3(0.0, 1.0, 0.0);
+
+        vec3 transVec = -sunDirW - crownNormW * 0.36;
+        float transLen = length(transVec);
+        vec3 transDirW = transLen > 1e-5 ? (transVec / transLen) : -sunDirW;
+
+        float viewBackDot = clamp(dot(viewDirW, transDirW), 0.0, 1.0);
+        float forwardScatter = pow(max(viewBackDot, 0.0001), 3.2) * step(0.001, viewBackDot);
+        float wrapSun = clamp((dot(crownNormW, sunDirW) + 0.55) / 1.55, 0.0, 1.0);
+        float rimOneMinus = clamp(1.0 - abs(dot(crownNormW, viewDirW)), 0.0, 1.0);
+        float rimMask = pow(max(rimOneMinus, 0.0001), 1.65) * step(0.001, rimOneMinus);
+
+        float sssAmount = clamp((forwardScatter * 0.64 + wrapSun * rimMask * 0.24) * vCanopyThinness * uSunTranslucency, 0.0, 1.45);
+        vec3 sssChlorophyll = diffuseColor.rgb * vec3(1.16, 1.32, 0.58);
+        reflectedLight.directDiffuse += sssChlorophyll * uSunColor * (sssAmount * 0.54);
+        `
+      );
+    }
   };
 }
 
@@ -2505,6 +2605,9 @@ export class FoliageAndPropsInstancer {
   private readonly windUniforms: TreeWindUniforms = {
     uWindTime: { value: 0 },
     uWindStrength: { value: 1.0 },
+    uSunDir: { value: new THREE.Vector3(-0.85, 0.2, -0.48).normalize() },
+    uSunColor: { value: new THREE.Color(0xffae57) },
+    uSunTranslucency: { value: 1.0 },
   };
 
   private lastWetness = -1;
@@ -2682,8 +2785,9 @@ export class FoliageAndPropsInstancer {
       normalMap: barkTex.normal,
       normalScale: new THREE.Vector2(1.2, 1.2),
       roughnessMap: barkTex.roughness,
-      roughness: 0.9,
-      metalness: 0.02,
+      roughness: 0.92,
+      metalness: 0.0,
+      envMapIntensity: 0.42,
     });
     attachTreeWindShader(trunkMat, this.windUniforms, false, 'nyc-tree-trunk-wind-v2');
 
@@ -2691,15 +2795,16 @@ export class FoliageAndPropsInstancer {
       name: 'NYCTreeCanopyFoliage',
       map: foliageTex.albedo,
       normalMap: foliageTex.normal,
-      normalScale: new THREE.Vector2(1.1, 1.1),
+      normalScale: new THREE.Vector2(1.15, 1.15),
       roughnessMap: foliageTex.roughness,
-      roughness: 0.6,
-      metalness: 0.02,
+      roughness: 0.68,
+      metalness: 0.0,
+      envMapIntensity: 0.52,
       vertexColors: true,
       alphaTest: 0.38,
       side: THREE.DoubleSide,
     });
-    attachTreeWindShader(canopyMat, this.windUniforms, true, 'nyc-tree-canopy-wind-v2');
+    attachTreeWindShader(canopyMat, this.windUniforms, true, 'nyc-tree-canopy-ps5-sss-v3');
 
     this.ownedMaterials.push(trunkMat, canopyMat);
     this.wetnessModulatedMaterials.push(
@@ -3174,32 +3279,36 @@ export class FoliageAndPropsInstancer {
       this._scale.set(sxz, sy, sxz);
       this._matrix.compose(this._pos, this._quat, this._scale);
 
-      const barkTone = 0.86 + rScale * 0.26;
-      this._barkColor.setRGB(barkTone, barkTone * 0.98, barkTone * 0.95);
+      const barkTone = 0.78 + rScale * 0.24;
+      this._barkColor.setRGB(barkTone, barkTone * 0.97, barkTone * 0.93);
 
-      // Rich per-tree botanical species color: deeper Central Park emerald/olive/golden-maple tones in parks
+      // Photorealistic muted organic NYC botanical palette (zero cartoon neon saturation)
       if (isParkTree) {
-        // Harmonize Central Park canopy tapestry: ~72% deep emerald/olive, ~18% golden-maple, ~10% russet-maple
+        // Harmonize Central Park canopy tapestry: ~78% deep forest/olive/pin-oak/sage,
+        // ~14% subtle golden-ochre ginkgo, ~8% muted burgundy-russet autumn maple
         let parkPaletteIdx = spIdx;
-        if (spIdx === 4 && rScale < 0.55) {
-          parkPaletteIdx = rScale < 0.28 ? 0 : 1; // Balance crimson accents with lush emerald/olive
-        } else if (spIdx === 5 && rScale < 0.25) {
-          parkPaletteIdx = 3; // Warm golden-maple accent instead of chalky blossoms
+        if (spIdx === 4 && rScale < 0.65) {
+          parkPaletteIdx = rScale < 0.24 ? 0 : rScale < 0.46 ? 1 : 2;
+        } else if (spIdx === 3 && rScale < 0.35) {
+          parkPaletteIdx = rScale < 0.18 ? 1 : 0;
+        } else if (spIdx === 5 && rScale < 0.18) {
+          parkPaletteIdx = 3;
         }
+        const parkSpec = NYC_TREE_SPECIES[parkPaletteIdx];
         this._canopyColor.copy(this._speciesParkColors[parkPaletteIdx]);
         this._canopyColor.getHSL(hsl);
         this._canopyColor.setHSL(
-          (hsl.h + rHue * spec.hueJitter * 0.9 + 1.0) % 1.0,
-          clamp(hsl.s + 0.06 + rSat * spec.satJitter, 0.22, 0.92),
-          clamp(hsl.l - 0.02 + rLit * spec.lightJitter * 0.85, 0.14, 0.72)
+          (hsl.h + rHue * parkSpec.hueJitter + 1.0) % 1.0,
+          clamp(hsl.s + rSat * parkSpec.satJitter, 0.14, 0.56),
+          clamp(hsl.l + rLit * parkSpec.lightJitter, 0.12, 0.42)
         );
       } else {
         this._canopyColor.copy(this._speciesBaseColors[spIdx]);
         this._canopyColor.getHSL(hsl);
         this._canopyColor.setHSL(
           (hsl.h + rHue * spec.hueJitter + 1.0) % 1.0,
-          clamp(hsl.s + rSat * spec.satJitter, 0.06, 0.95),
-          clamp(hsl.l + rLit * spec.lightJitter, 0.14, 0.92)
+          clamp(hsl.s + rSat * spec.satJitter, 0.14, 0.58),
+          clamp(hsl.l + rLit * spec.lightJitter, 0.13, 0.44)
         );
       }
 
@@ -3214,7 +3323,7 @@ export class FoliageAndPropsInstancer {
   update(time: number, lighting: LightingState): void {
     if (!this.initialized || this.disposed) return;
 
-    // 1. Update vertex-shader foliage & bough wind sway
+    // 1. Update vertex-shader foliage wind sway & PS5 subsurface sun-translucency uniforms (zero alloc)
     this.windUniforms.uWindTime.value = time;
     const targetWind =
       lighting.preset === 'neon-rain-night'
@@ -3226,6 +3335,23 @@ export class FoliageAndPropsInstancer {
             : 1.0;
     this.windUniforms.uWindStrength.value +=
       (targetWind - this.windUniforms.uWindStrength.value) * 0.06;
+
+    const sunDir = this.windUniforms.uSunDir.value;
+    sunDir.copy(lighting.sunDirection);
+    if (sunDir.lengthSq() > 1e-10) {
+      sunDir.normalize();
+    } else {
+      sunDir.set(0, 1, 0);
+    }
+    this.windUniforms.uSunColor.value.copy(lighting.sunColor);
+
+    const sunElev = clamp(sunDir.y, 0, 1);
+    const sunElevT = clamp((sunElev - 0.08) / 0.47, 0, 1);
+    const sunElevSmooth = sunElevT * sunElevT * (3 - 2 * sunElevT);
+    const lowSunBoost = 0.78 + (1.0 - sunElevSmooth) * 0.68;
+    const sunEnergy = clamp(lighting.sunIntensity / 3.4, 0, 1.15);
+    const dayMask = clamp(1.0 - Math.max(0, lighting.nightEmissive - 0.4) * 1.5, 0.04, 1.0);
+    this.windUniforms.uSunTranslucency.value = sunEnergy * lowSunBoost * dayMask;
 
     // 2. Automatically brighten streetlamp LED luminaire emissive during golden-hour, dawn & night
     let presetEmissive = 0.08;
