@@ -1629,12 +1629,12 @@ export class CameraSystem {
     this.simOutRightDir.copy(this.simRightDir);
     this.simOutRightVel.copy(this.simRightVel);
 
-    input.vrLeftAimOrigin = this.simOutLeftOrigin;
-    input.vrLeftAimDir = this.simOutLeftDir;
-    input.vrLeftHandVelocity = this.simOutLeftVel;
-    input.vrRightAimOrigin = this.simOutRightOrigin;
-    input.vrRightAimDir = this.simOutRightDir;
-    input.vrRightHandVelocity = this.simOutRightVel;
+    if (input.vrLeftAimOrigin === null) input.vrLeftAimOrigin = this.simOutLeftOrigin;
+    if (input.vrLeftAimDir === null) input.vrLeftAimDir = this.simOutLeftDir;
+    if (input.vrLeftHandVelocity === null) input.vrLeftHandVelocity = this.simOutLeftVel;
+    if (input.vrRightAimOrigin === null) input.vrRightAimOrigin = this.simOutRightOrigin;
+    if (input.vrRightAimDir === null) input.vrRightAimDir = this.simOutRightDir;
+    if (input.vrRightHandVelocity === null) input.vrRightHandVelocity = this.simOutRightVel;
 
     // Drive matching simulated controller Object3Ds attached to xrRig + expose metadata
     if (xrRig !== null) {

@@ -1,4 +1,9 @@
-import type { HeroPhysicsState, WebLineState } from '../types';
+import type {
+  HeroPhysicsState,
+  RadarEncounterMarker,
+  RadarEnemyBlip,
+  WebLineState,
+} from '../types';
 import type { CoastPolygon } from '../world/spatialFormat';
 import {
   MANHATTAN_GRID_ANGLE_RAD,
@@ -59,6 +64,18 @@ const COLOR_WEB_CORE = 'rgba(255, 255, 255, 0.95)';
 const COLOR_ARROW_SHADOW = 'rgba(4, 10, 18, 0.72)';
 const COLOR_ARROW_FILL = '#f7fbff';
 const COLOR_ARROW_ACCENT = '#e63946';
+
+/** Crime / Enemy radar palette (zero per-frame string allocations). */
+const MAX_RADAR_ENEMIES = 48;
+const COLOR_CRIME_RING = 'rgba(255, 59, 82, 0.88)';
+const COLOR_CRIME_RING_INNER = 'rgba(255, 92, 112, 0.76)';
+const COLOR_CRIME_FILL = 'rgba(255, 59, 82, 0.15)';
+const COLOR_CRIME_GLYPH = '#ff3b52';
+const COLOR_CRIME_CORE = '#ffe3e7';
+const COLOR_CRIME_CHEVRON_SHADOW = 'rgba(10, 3, 8, 0.82)';
+const COLOR_ENEMY_DOT = '#ff3b52';
+const COLOR_ENEMY_TELEGRAPH_CORE = '#ffd2d8';
+const COLOR_ENEMY_TELEGRAPH_RING = 'rgba(255, 206, 214, 0.92)';
 
 const SPRITE_SIZE = 32;
 const SPRITE_HALF = SPRITE_SIZE * 0.5;
@@ -278,6 +295,26 @@ function buildArrowTailAccentPath(): Path2D {
   return p;
 }
 
+function buildCrimeChevronPath(): Path2D {
+  const p = new Path2D();
+  p.moveTo(0, -5.6);
+  p.lineTo(4.6, 3.6);
+  p.lineTo(0, 1.15);
+  p.lineTo(-4.6, 3.6);
+  p.closePath();
+  return p;
+}
+
+function buildRooftopDiamondPath(): Path2D {
+  const p = new Path2D();
+  p.moveTo(0, -3.7);
+  p.lineTo(3.7, 0);
+  p.lineTo(0, 3.7);
+  p.lineTo(-3.7, 0);
+  p.closePath();
+  return p;
+}
+
 // ---------------------------------------------------------------------------
 // ManhattanMinimap
 // ---------------------------------------------------------------------------
@@ -317,6 +354,8 @@ export class ManhattanMinimap {
   private readonly clipCirclePath: Path2D;
   private readonly arrowPath: Path2D;
   private readonly arrowTailPath: Path2D;
+  private readonly crimeChevronPath: Path2D;
+  private readonly rooftopDiamondPath: Path2D;
 
   // Cached static gradients & offscreen glow sprites (zero per-frame allocations)
   private waterGrad: CanvasGradient | null = null;
@@ -324,12 +363,26 @@ export class ManhattanMinimap {
   private viewConeGrad: CanvasGradient | null = null;
   private readonly majorLandmarkSprite: HTMLCanvasElement;
   private readonly minorLandmarkSprite: HTMLCanvasElement;
+  private readonly enemyGlowSprite: HTMLCanvasElement;
+  private readonly enemyTelegraphSprite: HTMLCanvasElement;
 
   // Pre-projected landmark coordinates in world meters (flat typed arrays, zero GC)
   private readonly landmarkCount: number;
   private readonly landmarkX: Float32Array;
   private readonly landmarkZ: Float32Array;
   private readonly landmarkMajor: Uint8Array;
+
+  // Pre-allocated flat typed crime/enemy radar buffers (zero per-frame GC allocations)
+  private hasEncounter = false;
+  private encounterX = 0;
+  private encounterZ = 0;
+  private encounterIsRooftop = false;
+  private enemyCount = 0;
+  private readonly enemyX = new Float32Array(MAX_RADAR_ENEMIES);
+  private readonly enemyZ = new Float32Array(MAX_RADAR_ENEMIES);
+  /** 0 = brawler, 1 = marksman, 2 = heavy */
+  private readonly enemyArchetype = new Uint8Array(MAX_RADAR_ENEMIES);
+  private readonly enemyTelegraphing = new Uint8Array(MAX_RADAR_ENEMIES);
 
   public get visible(): boolean {
     return this._visible;
@@ -410,6 +463,8 @@ export class ManhattanMinimap {
 
     this.arrowPath = buildArrowPath();
     this.arrowTailPath = buildArrowTailAccentPath();
+    this.crimeChevronPath = buildCrimeChevronPath();
+    this.rooftopDiamondPath = buildRooftopDiamondPath();
 
     this.centralParkPath = new Path2D();
     appendLatLonRing(this.centralParkPath, CENTRAL_PARK_LATLON);
@@ -454,6 +509,16 @@ export class ManhattanMinimap {
       '#84ecff',
       'rgba(102, 218, 255, 0.48)',
       'rgba(66, 186, 255, 0.12)'
+    );
+    this.enemyGlowSprite = createLandmarkGlowSprite(
+      '#ff3b52',
+      'rgba(255, 59, 82, 0.56)',
+      'rgba(230, 30, 56, 0.14)'
+    );
+    this.enemyTelegraphSprite = createLandmarkGlowSprite(
+      '#ff9ea8',
+      'rgba(255, 72, 92, 0.78)',
+      'rgba(255, 36, 62, 0.24)'
     );
 
     // 3. Configure crisp HiDPI backing store & cached CanvasGradients
@@ -515,6 +580,42 @@ export class ManhattanMinimap {
 
     this.manhattanPath = manhattan;
     this.outerLandPath = outer;
+  }
+
+  /**
+   * Copies active crime encounter & hostile radar blips into pre-allocated typed buffers.
+   * Zero per-frame GC allocations.
+   */
+  public setCrimeRadar(
+    encounter: RadarEncounterMarker | null,
+    enemies: ReadonlyArray<RadarEnemyBlip>
+  ): void {
+    if (this.disposed) return;
+
+    if (encounter && Number.isFinite(encounter.x) && Number.isFinite(encounter.z)) {
+      this.hasEncounter = true;
+      this.encounterX = encounter.x;
+      this.encounterZ = encounter.z;
+      this.encounterIsRooftop = encounter.kind === 'rooftop';
+    } else {
+      this.hasEncounter = false;
+    }
+
+    let count = 0;
+    if (enemies && enemies.length > 0) {
+      const limit = enemies.length < MAX_RADAR_ENEMIES ? enemies.length : MAX_RADAR_ENEMIES;
+      for (let i = 0; i < limit; i++) {
+        const blip = enemies[i];
+        if (!blip || !Number.isFinite(blip.x) || !Number.isFinite(blip.z)) continue;
+        this.enemyX[count] = blip.x;
+        this.enemyZ[count] = blip.z;
+        this.enemyArchetype[count] =
+          blip.archetype === 'heavy' ? 2 : blip.archetype === 'marksman' ? 1 : 0;
+        this.enemyTelegraphing[count] = blip.telegraphing ? 1 : 0;
+        count++;
+      }
+    }
+    this.enemyCount = count;
   }
 
   /** Smoothly shows or hides the radar minimap. */
@@ -710,6 +811,13 @@ export class ManhattanMinimap {
     ctx.globalAlpha = 1;
 
     // -----------------------------------------------------------------------
+    // 2b. Active Crime Encounter Marker & Hostile Radar Blips
+    // -----------------------------------------------------------------------
+    if (this.hasEncounter || this.enemyCount > 0) {
+      this.drawCrimeAndEnemyRadar(ctx, px, pz, sinY, cosY, scale, nowMs);
+    }
+
+    // -----------------------------------------------------------------------
     // 3. Active Left / Right Web Anchor Vector Line(s)
     // -----------------------------------------------------------------------
     if (state.leftWeb.active) {
@@ -806,6 +914,200 @@ export class ManhattanMinimap {
 
     ctx.stroke();
     ctx.restore();
+  }
+
+  private drawCrimeAndEnemyRadar(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    pz: number,
+    sinY: number,
+    cosY: number,
+    scale: number,
+    nowMs: number
+  ): void {
+    const ringCycle = (nowMs * 0.00105) % 1;
+    const breathe = 0.5 + 0.5 * Math.sin(nowMs * 0.0056);
+    const telePulse = 0.5 + 0.5 * Math.sin(nowMs * 0.018);
+
+    // 1. Active Crime Encounter Ring (or Rim-Clamped Directional Chevron if beyond radar radius)
+    if (this.hasEncounter) {
+      const dx = this.encounterX - px;
+      const dz = this.encounterZ - pz;
+      const rx = (dx * cosY - dz * sinY) * scale;
+      const ry = (dx * sinY + dz * cosY) * scale;
+      const distPx = Math.hypot(rx, ry);
+      const maxInDiscR = RADAR_CLIP_RADIUS_PX - 8.5;
+
+      if (distPx <= maxInDiscR) {
+        const cx = RADAR_HALF_PX + rx;
+        const cy = RADAR_HALF_PX + ry;
+
+        // Subtle crimson tactical zone tint
+        ctx.fillStyle = COLOR_CRIME_FILL;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 9.2 + breathe * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Expanding subtle crimson radar ping ring
+        ctx.globalAlpha = (1 - ringCycle) * 0.72;
+        ctx.strokeStyle = COLOR_CRIME_RING;
+        ctx.lineWidth = 1.15;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7.2 + ringCycle * 11.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Inner breathing perimeter ring
+        ctx.globalAlpha = 0.62 + 0.28 * breathe;
+        ctx.strokeStyle = COLOR_CRIME_RING_INNER;
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5.8 + breathe * 0.9, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (this.encounterIsRooftop) {
+          // Tiny crisp rooftop square-diamond glyph
+          ctx.save();
+          ctx.translate(cx, cy);
+          const glyphScale = 0.94 + 0.1 * breathe;
+          ctx.scale(glyphScale, glyphScale);
+          ctx.globalAlpha = 0.92;
+          ctx.fillStyle = COLOR_CRIME_GLYPH;
+          ctx.fill(this.rooftopDiamondPath);
+          ctx.strokeStyle = COLOR_CRIME_CORE;
+          ctx.lineWidth = 0.85;
+          ctx.stroke(this.rooftopDiamondPath);
+          ctx.fillStyle = COLOR_CRIME_CORE;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.15, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        } else {
+          // Circular street crime pulse glyph
+          ctx.globalAlpha = 0.72 + 0.24 * breathe;
+          ctx.strokeStyle = COLOR_CRIME_GLYPH;
+          ctx.lineWidth = 1.15;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 3.3 + breathe * 0.75, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.globalAlpha = 0.96;
+          ctx.fillStyle = COLOR_CRIME_CORE;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 1.65, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      } else if (distPx > 1e-4) {
+        // Clamped pulsing crimson directional chevron right inside the radar rim
+        const ux = rx / distPx;
+        const uy = ry / distPx;
+        const rimR = RADAR_CLIP_RADIUS_PX - 6.8;
+        const ex = RADAR_HALF_PX + ux * rimR;
+        const ey = RADAR_HALF_PX + uy * rimR;
+        const angle = Math.atan2(uy, ux) + Math.PI * 0.5;
+
+        // Soft pulsing crimson glow sprite behind rim chevron
+        const haloR = 8.2 + 2.0 * breathe;
+        ctx.globalAlpha = 0.42 + 0.34 * breathe;
+        ctx.drawImage(this.enemyGlowSprite, ex - haloR, ey - haloR, haloR * 2, haloR * 2);
+
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(angle);
+        const chevScale = 0.94 + 0.12 * breathe;
+        ctx.scale(chevScale, chevScale);
+
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = COLOR_CRIME_CHEVRON_SHADOW;
+        ctx.lineWidth = 2.0;
+        ctx.lineJoin = 'round';
+        ctx.stroke(this.crimeChevronPath);
+
+        ctx.globalAlpha = 0.86 + 0.14 * breathe;
+        ctx.fillStyle = COLOR_CRIME_GLYPH;
+        ctx.fill(this.crimeChevronPath);
+
+        // Tiny rooftop diamond pip tucked in chevron notch when encounter is on a rooftop
+        if (this.encounterIsRooftop) {
+          ctx.fillStyle = COLOR_CRIME_CORE;
+          ctx.beginPath();
+          ctx.moveTo(0, 1.9);
+          ctx.lineTo(1.8, 3.7);
+          ctx.lineTo(0, 5.5);
+          ctx.lineTo(-1.8, 3.7);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // 2. Active Enemy Blips (crisp glowing #ff3b52 dots, brighter pulse when telegraphing)
+    const maxBlipR = RADAR_CLIP_RADIUS_PX - 4.5;
+    for (let i = 0; i < this.enemyCount; i++) {
+      const dx = this.enemyX[i] - px;
+      const dz = this.enemyZ[i] - pz;
+      const distM = Math.hypot(dx, dz);
+
+      const rotX = dx * cosY - dz * sinY;
+      const rotY = dx * sinY + dz * cosY;
+
+      let bx: number;
+      let by: number;
+      if (distM > 0.25) {
+        // Monotonic near-field clarity offset clears the center player arrow in melee fights
+        // while converging seamlessly to exact 1:1 Manhattan scale at city distances!
+        const linPx = distM * scale;
+        const nearBoostPx = 6.8 * (1 - Math.exp(-distM * 0.2)) * Math.exp(-distM * 0.00385);
+        const mappedPx = linPx + nearBoostPx;
+        if (mappedPx > maxBlipR) continue;
+        const invDist = mappedPx / distM;
+        bx = RADAR_HALF_PX + rotX * invDist;
+        by = RADAR_HALF_PX + rotY * invDist;
+      } else {
+        bx = RADAR_HALF_PX + rotX * scale;
+        by = RADAR_HALF_PX + rotY * scale;
+      }
+
+      const isHeavy = this.enemyArchetype[i] === 2;
+      const isTelegraphing = this.enemyTelegraphing[i] === 1;
+
+      if (isTelegraphing) {
+        const glowR = (isHeavy ? 7.2 : 6.2) + 2.1 * telePulse;
+        ctx.globalAlpha = 0.72 + 0.28 * telePulse;
+        ctx.drawImage(this.enemyTelegraphSprite, bx - glowR, by - glowR, glowR * 2, glowR * 2);
+
+        ctx.globalAlpha = 0.65 + 0.35 * telePulse;
+        ctx.strokeStyle = COLOR_ENEMY_TELEGRAPH_RING;
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.arc(bx, by, (isHeavy ? 3.5 : 3.0) + 1.1 * telePulse, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = COLOR_ENEMY_DOT;
+        ctx.beginPath();
+        ctx.arc(bx, by, isHeavy ? 2.6 : 2.15, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = COLOR_ENEMY_TELEGRAPH_CORE;
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.05, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const glowR = (isHeavy ? 5.6 : 4.7) + 0.6 * breathe;
+        ctx.globalAlpha = 0.78 + 0.16 * breathe;
+        ctx.drawImage(this.enemyGlowSprite, bx - glowR, by - glowR, glowR * 2, glowR * 2);
+
+        ctx.globalAlpha = 0.96;
+        ctx.fillStyle = COLOR_ENEMY_DOT;
+        ctx.beginPath();
+        ctx.arc(bx, by, isHeavy ? 2.4 : 1.95, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 
   private drawWebAnchorLine(

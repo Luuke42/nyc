@@ -3716,6 +3716,469 @@ export class WeatherAndVfxSystem {
   }
 
   // ---------------------------------------------------------------------------
+  // Public API: Pooled 3D Combat Impact, Web Cocoon & Heavy Shockwave VFX
+  // (Zero Per-Frame Allocations, Zero Additional Draw Calls)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Emits a crisp radial burst of bright golden-amber & electric-cyan kinetic
+   * sparks plus a subtle impact shock dust puff on melee combat hits.
+   */
+  public spawnCombatImpactSparks(
+    pos: THREE.Vector3,
+    normal: THREE.Vector3,
+    heavy: boolean
+  ): void {
+    const n = this._v0.copy(normal);
+    if (n.lengthSq() < 1e-6) {
+      n.set(0, 1, 0);
+    } else {
+      n.normalize();
+    }
+
+    const ref = Math.abs(n.y) < 0.9 ? this._up : this._fallbackUp;
+    const tU = this._v1.crossVectors(ref, n).normalize();
+    const tV = this._v2.crossVectors(n, tU).normalize();
+
+    // 1. Crisp radial golden-amber & electric-cyan kinetic spark streaks
+    const sparkCount = heavy ? 22 : 13;
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = ((i + (this.rand() - 0.5) * 0.55) / sparkCount) * Math.PI * 2.0;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const tangSpread = 0.55 + this.rand() * 0.65;
+      const normalLift = 0.25 + this.rand() * 0.72;
+      const speed = (heavy ? 8.4 : 6.2) + this.rand() * (heavy ? 12.2 : 8.2);
+
+      const vx = ((tU.x * ca + tV.x * sa) * tangSpread + n.x * normalLift) * speed;
+      const vy = ((tU.y * ca + tV.y * sa) * tangSpread + n.y * normalLift) * speed;
+      const vz = ((tU.z * ca + tV.z * sa) * tangSpread + n.z * normalLift) * speed;
+
+      const paletteRoll = this.rand();
+      let r: number;
+      let g: number;
+      let b: number;
+      if (heavy && paletteRoll < 0.14) {
+        // White-hot kinetic impact flash core spark
+        r = 3.2;
+        g = 2.92;
+        b = 2.35;
+      } else if (paletteRoll < 0.64) {
+        // Bright golden-amber kinetic spark
+        const warm = 0.88 + this.rand() * 0.24;
+        r = 2.95 * warm;
+        g = (1.58 + this.rand() * 0.36) * warm;
+        b = 0.34 * warm;
+      } else {
+        // Crisp electric-cyan Spider-suit / armor kinetic arc spark
+        const cool = 0.88 + this.rand() * 0.24;
+        r = (0.38 + this.rand() * 0.28) * cool;
+        g = (2.15 + this.rand() * 0.42) * cool;
+        b = 3.15 * cool;
+      }
+
+      this.emitStreak(
+        pos.x + n.x * 0.05,
+        pos.y + n.y * 0.05,
+        pos.z + n.z * 0.05,
+        vx,
+        vy,
+        vz,
+        (heavy ? 0.22 : 0.16) + this.rand() * (heavy ? 0.22 : 0.15),
+        (heavy ? 0.022 : 0.016) + this.rand() * 0.015,
+        heavy ? 0.056 : 0.048,
+        heavy ? 0.19 : 0.14,
+        3.5,
+        -11.2,
+        r,
+        g,
+        b,
+        heavy ? 0.96 : 0.90
+      );
+    }
+
+    // 2. Heavy finisher radial kinetic starburst flare spikes
+    if (heavy) {
+      const flareCount = 6;
+      for (let i = 0; i < flareCount; i++) {
+        const ang = ((i + (this.rand() - 0.5) * 0.35) / flareCount) * Math.PI * 2.0;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const speed = 11.5 + this.rand() * 7.0;
+        const isCyan = i % 2 === 1;
+
+        this.emitStreak(
+          pos.x + n.x * 0.06,
+          pos.y + n.y * 0.06,
+          pos.z + n.z * 0.06,
+          (tU.x * ca + tV.x * sa + n.x * 0.22) * speed,
+          (tU.y * ca + tV.y * sa + n.y * 0.22) * speed,
+          (tU.z * ca + tV.z * sa + n.z * 0.22) * speed,
+          0.11 + this.rand() * 0.07,
+          0.030 + this.rand() * 0.016,
+          0.068,
+          0.26,
+          7.2,
+          -1.6,
+          isCyan ? 0.58 : 3.15,
+          isCyan ? 2.48 : 2.05,
+          isCyan ? 3.25 : 0.55,
+          0.95
+        );
+      }
+    }
+
+    // 3. Tight kinetic flash core puff + subtle impact shock dust ring
+    const flashCount = heavy ? 2 : 1;
+    for (let i = 0; i < flashCount; i++) {
+      this.emitPuff(
+        pos.x + n.x * 0.07,
+        pos.y + n.y * 0.07,
+        pos.z + n.z * 0.07,
+        n.x * (0.6 + this.rand() * 0.8),
+        n.y * (0.6 + this.rand() * 0.8),
+        n.z * (0.6 + this.rand() * 0.8),
+        heavy ? 0.19 : 0.14,
+        heavy ? 0.26 : 0.18,
+        heavy ? 1.05 : 0.68,
+        (this.rand() - 0.5) * 4.2,
+        5.5,
+        0.0,
+        1.95,
+        1.52,
+        0.92,
+        heavy ? 0.44 : 0.34
+      );
+    }
+
+    const dustCount = heavy ? 6 : 3;
+    for (let i = 0; i < dustCount; i++) {
+      const ang = ((i + (this.rand() - 0.5) * 0.45) / dustCount) * Math.PI * 2.0;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const radSpd = (heavy ? 3.6 : 2.3) + this.rand() * (heavy ? 2.8 : 1.7);
+      const shade = 0.82 + this.rand() * 0.18;
+
+      this.emitPuff(
+        pos.x + n.x * 0.08 + (tU.x * ca + tV.x * sa) * 0.12,
+        pos.y + n.y * 0.08 + (tU.y * ca + tV.y * sa) * 0.12,
+        pos.z + n.z * 0.08 + (tU.z * ca + tV.z * sa) * 0.12,
+        (tU.x * ca + tV.x * sa) * radSpd + n.x * 0.85,
+        (tU.y * ca + tV.y * sa) * radSpd + n.y * 0.85,
+        (tU.z * ca + tV.z * sa) * radSpd + n.z * 0.85,
+        (heavy ? 0.32 : 0.24) + this.rand() * 0.15,
+        heavy ? 0.22 : 0.16,
+        (heavy ? 1.15 : 0.72) + this.rand() * 0.32,
+        (this.rand() - 0.5) * 3.6,
+        4.8,
+        0.35,
+        0.86 * shade,
+        0.84 * shade,
+        0.80 * shade,
+        heavy ? 0.34 : 0.24
+      );
+    }
+  }
+
+  /**
+   * Emits bright pearlescent white silk strand streaks plus a misty pressurized
+   * web-impact splash puff when web-shots hit or cocoon an enemy.
+   */
+  public spawnWebCocoonBurst(pos: THREE.Vector3, normal: THREE.Vector3): void {
+    const n = this._v0.copy(normal);
+    if (n.lengthSq() < 1e-6) {
+      n.set(0, 1, 0);
+    } else {
+      n.normalize();
+    }
+
+    const ref = Math.abs(n.y) < 0.9 ? this._up : this._fallbackUp;
+    const tU = this._v1.crossVectors(ref, n).normalize();
+    const tV = this._v2.crossVectors(n, tU).normalize();
+
+    // 1. Radiating pearlescent white cocoon silk strand lashes
+    const strandCount = 14;
+    for (let i = 0; i < strandCount; i++) {
+      const ang = ((i + (this.rand() - 0.5) * 0.52) / strandCount) * Math.PI * 2.0;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const speed = 6.5 + this.rand() * 8.2;
+      const normalLift = 0.18 + this.rand() * 0.36;
+
+      const vx = (tU.x * ca + tV.x * sa + n.x * normalLift) * speed;
+      const vy = (tU.y * ca + tV.y * sa + n.y * normalLift) * speed;
+      const vz = (tU.z * ca + tV.z * sa + n.z * normalLift) * speed;
+
+      const pearlCool = i % 3 === 0;
+      this.emitStreak(
+        pos.x + n.x * 0.06,
+        pos.y + n.y * 0.06,
+        pos.z + n.z * 0.06,
+        vx,
+        vy,
+        vz,
+        0.28 + this.rand() * 0.20,
+        0.022 + this.rand() * 0.018,
+        0.072,
+        0.26,
+        7.0,
+        -1.4,
+        pearlCool ? 1.24 : 1.40,
+        pearlCool ? 1.38 : 1.45,
+        pearlCool ? 1.58 : 1.54,
+        0.94
+      );
+    }
+
+    // 2. Elastic silk rebound tendrils kicking outward along impact normal
+    const tendrilCount = 6;
+    for (let i = 0; i < tendrilCount; i++) {
+      const ang = this.rand() * Math.PI * 2.0;
+      const spread = 0.25 + this.rand() * 0.42;
+      const ca = Math.cos(ang) * spread;
+      const sa = Math.sin(ang) * spread;
+      const speed = 4.5 + this.rand() * 5.4;
+
+      this.emitStreak(
+        pos.x + n.x * 0.08,
+        pos.y + n.y * 0.08,
+        pos.z + n.z * 0.08,
+        (n.x + tU.x * ca + tV.x * sa) * speed,
+        (n.y + tU.y * ca + tV.y * sa) * speed,
+        (n.z + tU.z * ca + tV.z * sa) * speed,
+        0.24 + this.rand() * 0.18,
+        0.018 + this.rand() * 0.013,
+        0.078,
+        0.22,
+        5.6,
+        -3.0,
+        1.42,
+        1.46,
+        1.55,
+        0.90
+      );
+    }
+
+    // 3. Misty pressurized pearlescent web-impact splash puff cloud
+    const mistRingCount = 10;
+    for (let i = 0; i < mistRingCount; i++) {
+      const ang = ((i + (this.rand() - 0.5) * 0.48) / mistRingCount) * Math.PI * 2.0;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const speed = 1.8 + this.rand() * 3.1;
+
+      this.emitPuff(
+        pos.x + n.x * 0.10 + (tU.x * ca + tV.x * sa) * 0.14,
+        pos.y + n.y * 0.10 + (tU.y * ca + tV.y * sa) * 0.14,
+        pos.z + n.z * 0.10 + (tU.z * ca + tV.z * sa) * 0.14,
+        (tU.x * ca + tV.x * sa + n.x * 0.48) * speed,
+        (tU.y * ca + tV.y * sa + n.y * 0.48) * speed,
+        (tU.z * ca + tV.z * sa + n.z * 0.48) * speed,
+        0.36 + this.rand() * 0.24,
+        0.26 + this.rand() * 0.16,
+        1.20 + this.rand() * 0.65,
+        (this.rand() - 0.5) * 3.4,
+        4.2,
+        0.45,
+        1.02,
+        1.06,
+        1.12,
+        0.46
+      );
+    }
+
+    // 4. Soft center web-vapor bloom puffs
+    for (let i = 0; i < 2; i++) {
+      this.emitPuff(
+        pos.x + n.x * 0.08,
+        pos.y + n.y * 0.08,
+        pos.z + n.z * 0.08,
+        n.x * (0.9 + this.rand() * 1.1),
+        n.y * (0.9 + this.rand() * 1.1) + 0.35,
+        n.z * (0.9 + this.rand() * 1.1),
+        0.32 + this.rand() * 0.18,
+        0.34,
+        1.45 + this.rand() * 0.35,
+        (this.rand() - 0.5) * 2.6,
+        3.8,
+        0.5,
+        1.06,
+        1.09,
+        1.15,
+        0.40
+      );
+    }
+  }
+
+  /**
+   * Emits a radial ground/rooftop dust ring plus a fiery orange-amber spark
+   * burst when an Exo-Brute slams the ground or gets launched.
+   */
+  public spawnHeavyShockwave(pos: THREE.Vector3): void {
+    const wet = this.lastWetness;
+    const baseDustR = 0.62 - wet * 0.12;
+    const baseDustG = 0.56 - wet * 0.08;
+    const baseDustB = 0.48 + wet * 0.04;
+
+    // 1. Expanding radial ground/rooftop shockwave dust ring
+    const ringCount = 20;
+    for (let i = 0; i < ringCount; i++) {
+      const ang = ((i + (this.rand() - 0.5) * 0.42) / ringCount) * Math.PI * 2.0;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const startOff = 0.35 + this.rand() * 0.45;
+      const radialSpeed = 6.8 + this.rand() * 6.4;
+      const liftSpeed = 0.9 + this.rand() * 1.9;
+      const shade = 0.82 + this.rand() * 0.30;
+
+      this.emitPuff(
+        pos.x + ca * startOff,
+        pos.y + 0.22 + this.rand() * 0.22,
+        pos.z + sa * startOff,
+        ca * radialSpeed,
+        liftSpeed,
+        sa * radialSpeed,
+        0.72 + this.rand() * 0.50,
+        0.48 + this.rand() * 0.24,
+        2.15 + this.rand() * 1.15,
+        (this.rand() - 0.5) * 2.8,
+        3.0,
+        0.55,
+        baseDustR * shade,
+        baseDustG * shade,
+        baseDustB * shade,
+        0.48
+      );
+    }
+
+    // 2. Incandescent fiery concussion core flash puffs
+    for (let i = 0; i < 3; i++) {
+      const ang = (i / 3) * Math.PI * 2.0 + this.rand() * 0.6;
+      this.emitPuff(
+        pos.x + Math.cos(ang) * 0.25,
+        pos.y + 0.24 + this.rand() * 0.16,
+        pos.z + Math.sin(ang) * 0.25,
+        Math.cos(ang) * 2.2,
+        1.6 + this.rand() * 1.6,
+        Math.sin(ang) * 2.2,
+        0.24 + this.rand() * 0.10,
+        0.42,
+        1.65 + this.rand() * 0.35,
+        (this.rand() - 0.5) * 3.8,
+        4.5,
+        0.4,
+        2.35,
+        1.05,
+        0.28,
+        0.46
+      );
+    }
+
+    // 3. Rising central masonry/crater dust plume
+    for (let i = 0; i < 3; i++) {
+      const ang = this.rand() * Math.PI * 2.0;
+      const rad = this.rand() * 0.45;
+      const shade = 0.74 + this.rand() * 0.24;
+      this.emitPuff(
+        pos.x + Math.cos(ang) * rad,
+        pos.y + 0.20,
+        pos.z + Math.sin(ang) * rad,
+        Math.cos(ang) * 1.8,
+        2.2 + this.rand() * 2.4,
+        Math.sin(ang) * 1.8,
+        0.78 + this.rand() * 0.38,
+        0.52,
+        2.20 + this.rand() * 0.65,
+        (this.rand() - 0.5) * 2.0,
+        2.4,
+        0.7,
+        baseDustR * shade,
+        baseDustG * shade,
+        baseDustB * shade,
+        0.40
+      );
+    }
+
+    // 4. Fiery orange-amber spark eruption shower
+    const sparkCount = 22;
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = ((i + (this.rand() - 0.5) * 0.55) / sparkCount) * Math.PI * 2.0;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const horiz = 5.5 + this.rand() * 10.5;
+      const up = 3.2 + this.rand() * 7.8;
+
+      const heat = this.rand();
+      let r: number;
+      let g: number;
+      let b: number;
+      if (heat < 0.28) {
+        // Hot golden-yellow core sparks
+        r = 3.15;
+        g = 2.05;
+        b = 0.45;
+      } else if (heat < 0.70) {
+        // Molten amber sparks
+        r = 2.95;
+        g = 1.25;
+        b = 0.20;
+      } else {
+        // Deep fiery orange ember streaks
+        r = 2.75;
+        g = 0.72;
+        b = 0.12;
+      }
+
+      this.emitStreak(
+        pos.x + ca * 0.28,
+        pos.y + 0.18,
+        pos.z + sa * 0.28,
+        ca * horiz,
+        up,
+        sa * horiz,
+        0.30 + this.rand() * 0.36,
+        0.024 + this.rand() * 0.024,
+        0.052,
+        0.18,
+        2.6,
+        -12.8,
+        r,
+        g,
+        b,
+        0.95
+      );
+    }
+
+    // 5. Fractured asphalt / rooftop concrete ballistic debris chips
+    const debrisCount = 8;
+    for (let i = 0; i < debrisCount; i++) {
+      const ang = this.rand() * Math.PI * 2.0;
+      const horiz = 4.0 + this.rand() * 5.5;
+      const up = 3.5 + this.rand() * 4.2;
+      const tone = 0.28 + this.rand() * 0.24;
+
+      this.emitStreak(
+        pos.x + Math.cos(ang) * 0.30,
+        pos.y + 0.14,
+        pos.z + Math.sin(ang) * 0.30,
+        Math.cos(ang) * horiz,
+        up,
+        Math.sin(ang) * horiz,
+        0.42 + this.rand() * 0.36,
+        0.032 + this.rand() * 0.024,
+        0.032,
+        0.09,
+        1.1,
+        -13.2,
+        tone * 1.04,
+        tone,
+        tone * 0.93,
+        0.88
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Public API: Per-Frame Update (Zero Heap Allocations)
   // ---------------------------------------------------------------------------
 

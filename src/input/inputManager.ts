@@ -77,6 +77,12 @@ interface SyntheticState {
   cameraCyclePressed: boolean;
   hasCameraDirectSelect: boolean;
   cameraDirectSelect: CameraMode | null;
+  hasAttackPressed: boolean;
+  attackPressed: boolean;
+  hasWebShotPressed: boolean;
+  webShotPressed: boolean;
+  hasDodgePressed: boolean;
+  dodgePressed: boolean;
   hasVrLeftAimOrigin: boolean;
   vrLeftAimOrigin: THREE.Vector3 | null;
   hasVrLeftAimDir: boolean;
@@ -89,6 +95,10 @@ interface SyntheticState {
   vrLeftHandVelocity: THREE.Vector3 | null;
   hasVrRightHandVelocity: boolean;
   vrRightHandVelocity: THREE.Vector3 | null;
+  hasVrLeftHandPos: boolean;
+  vrLeftHandPos: THREE.Vector3 | null;
+  hasVrRightHandPos: boolean;
+  vrRightHandPos: THREE.Vector3 | null;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -157,6 +167,9 @@ export class InputManager {
   private glideToggleLatch = false;
   private cameraCycleLatch = false;
   private cameraDirectSelectLatch: CameraMode | null = null;
+  private attackLatch = false;
+  private webShotLatch = false;
+  private dodgeLatch = false;
 
   // Previous-frame combined held states for clean edge detection
   private prevSwingHeld = false;
@@ -173,6 +186,7 @@ export class InputManager {
   private prevPadCircle = false;
   private prevPadSquare = false;
   private prevPadTriangle = false;
+  private prevPadR1 = false;
   private prevPadL1R1 = false;
   private prevPadR3 = false;
 
@@ -184,6 +198,8 @@ export class InputManager {
   private readonly synthVrRightAimDir = new THREE.Vector3();
   private readonly synthVrLeftHandVelocity = new THREE.Vector3();
   private readonly synthVrRightHandVelocity = new THREE.Vector3();
+  private readonly synthVrLeftHandPos = new THREE.Vector3();
+  private readonly synthVrRightHandPos = new THREE.Vector3();
 
   private readonly snapshot: InputSnapshot = {
     moveX: 0,
@@ -206,12 +222,17 @@ export class InputManager {
     glideTogglePressed: false,
     cameraCyclePressed: false,
     cameraDirectSelect: null,
+    attackPressed: false,
+    webShotPressed: false,
+    dodgePressed: false,
     vrLeftAimOrigin: null,
     vrLeftAimDir: null,
     vrRightAimOrigin: null,
     vrRightAimDir: null,
     vrLeftHandVelocity: null,
     vrRightHandVelocity: null,
+    vrLeftHandPos: null,
+    vrRightHandPos: null,
   };
 
   private readonly synthetic: SyntheticState = {
@@ -257,6 +278,12 @@ export class InputManager {
     cameraCyclePressed: false,
     hasCameraDirectSelect: false,
     cameraDirectSelect: null,
+    hasAttackPressed: false,
+    attackPressed: false,
+    hasWebShotPressed: false,
+    webShotPressed: false,
+    hasDodgePressed: false,
+    dodgePressed: false,
     hasVrLeftAimOrigin: false,
     vrLeftAimOrigin: null,
     hasVrLeftAimDir: false,
@@ -269,6 +296,10 @@ export class InputManager {
     vrLeftHandVelocity: null,
     hasVrRightHandVelocity: false,
     vrRightHandVelocity: null,
+    hasVrLeftHandPos: false,
+    vrLeftHandPos: null,
+    hasVrRightHandPos: false,
+    vrRightHandPos: null,
   };
 
   constructor(canvas: HTMLCanvasElement) {
@@ -347,6 +378,7 @@ export class InputManager {
     this.prevPadCircle = false;
     this.prevPadSquare = false;
     this.prevPadTriangle = false;
+    this.prevPadR1 = false;
     this.prevPadL1R1 = false;
     this.prevPadR3 = false;
 
@@ -373,12 +405,17 @@ export class InputManager {
     out.glideTogglePressed = false;
     out.cameraCyclePressed = false;
     out.cameraDirectSelect = null;
+    out.attackPressed = false;
+    out.webShotPressed = false;
+    out.dodgePressed = false;
     out.vrLeftAimOrigin = null;
     out.vrLeftAimDir = null;
     out.vrRightAimOrigin = null;
     out.vrRightAimDir = null;
     out.vrLeftHandVelocity = null;
     out.vrRightHandVelocity = null;
+    out.vrLeftHandPos = null;
+    out.vrRightHandPos = null;
   }
 
   /**
@@ -419,6 +456,9 @@ export class InputManager {
     let padPointLaunchPressed = false;
     let padGlideTogglePressed = false;
     let padCameraCyclePressed = false;
+    let padAttackPressed = false;
+    let padWebShotPressed = false;
+    let padDodgePressed = false;
     let padDiveHeld = false;
     let padR2Pressed = false;
     let padR2Released = false;
@@ -501,7 +541,10 @@ export class InputManager {
       padJumpHeld = cross;
       padJumpPressed = cross && !this.prevPadCross;
       padWebZipPressed = circle && !this.prevPadCircle;
+      padDodgePressed = circle && !this.prevPadCircle;
+      padAttackPressed = square && !this.prevPadSquare;
       padPointLaunchPressed = (square && !this.prevPadSquare) || (l1r1 && !this.prevPadL1R1);
+      padWebShotPressed = r1 && !this.prevPadR1 && !l1;
       padGlideTogglePressed = triangle && !this.prevPadTriangle;
       padDiveHeld = l3;
       padCameraCyclePressed = r3 && !this.prevPadR3;
@@ -510,6 +553,7 @@ export class InputManager {
       this.prevPadCircle = circle;
       this.prevPadSquare = square;
       this.prevPadTriangle = triangle;
+      this.prevPadR1 = r1;
       this.prevPadL1R1 = l1r1;
       this.prevPadR3 = r3;
     } else {
@@ -579,6 +623,9 @@ export class InputManager {
     let glideTogglePressed = this.glideToggleLatch || padGlideTogglePressed;
     let cameraCyclePressed = this.cameraCycleLatch || padCameraCyclePressed;
     let cameraDirectSelect: CameraMode | null = this.cameraDirectSelectLatch;
+    let attackPressed = this.attackLatch || padAttackPressed;
+    let webShotPressed = this.webShotLatch || padWebShotPressed;
+    let dodgePressed = this.dodgeLatch || padDodgePressed;
 
     let vrLeftAimOrigin: THREE.Vector3 | null = null;
     let vrLeftAimDir: THREE.Vector3 | null = null;
@@ -586,6 +633,8 @@ export class InputManager {
     let vrRightAimDir: THREE.Vector3 | null = null;
     let vrLeftHandVelocity: THREE.Vector3 | null = null;
     let vrRightHandVelocity: THREE.Vector3 | null = null;
+    let vrLeftHandPos: THREE.Vector3 | null = null;
+    let vrRightHandPos: THREE.Vector3 | null = null;
 
     // 5. Apply Synthetic Override (Robot-Swinger / Playwright QA harness)
     const s = this.synthetic;
@@ -606,6 +655,8 @@ export class InputManager {
       if (s.hasVrRightAimDir) vrRightAimDir = s.vrRightAimDir;
       if (s.hasVrLeftHandVelocity) vrLeftHandVelocity = s.vrLeftHandVelocity;
       if (s.hasVrRightHandVelocity) vrRightHandVelocity = s.vrRightHandVelocity;
+      if (s.hasVrLeftHandPos) vrLeftHandPos = s.vrLeftHandPos;
+      if (s.hasVrRightHandPos) vrRightHandPos = s.vrRightHandPos;
     }
 
     // 6. Resolve clean edge triggers (handles held transitions AND sub-frame taps)
@@ -639,6 +690,9 @@ export class InputManager {
         if (s.hasGlideTogglePressed) glideTogglePressed = s.glideTogglePressed;
         if (s.hasCameraCyclePressed) cameraCyclePressed = s.cameraCyclePressed;
         if (s.hasCameraDirectSelect) cameraDirectSelect = s.cameraDirectSelect;
+        if (s.hasAttackPressed) attackPressed = s.attackPressed;
+        if (s.hasWebShotPressed) webShotPressed = s.webShotPressed;
+        if (s.hasDodgePressed) dodgePressed = s.dodgePressed;
         s.pulsePending = false;
       } else {
         if (s.hasWebZipPressed) webZipPressed = false;
@@ -646,6 +700,9 @@ export class InputManager {
         if (s.hasGlideTogglePressed) glideTogglePressed = false;
         if (s.hasCameraCyclePressed) cameraCyclePressed = false;
         if (s.hasCameraDirectSelect) cameraDirectSelect = null;
+        if (s.hasAttackPressed) attackPressed = false;
+        if (s.hasWebShotPressed) webShotPressed = false;
+        if (s.hasDodgePressed) dodgePressed = false;
       }
     }
 
@@ -671,12 +728,17 @@ export class InputManager {
     out.glideTogglePressed = glideTogglePressed;
     out.cameraCyclePressed = cameraCyclePressed;
     out.cameraDirectSelect = cameraDirectSelect;
+    out.attackPressed = attackPressed;
+    out.webShotPressed = webShotPressed;
+    out.dodgePressed = dodgePressed;
     out.vrLeftAimOrigin = vrLeftAimOrigin;
     out.vrLeftAimDir = vrLeftAimDir;
     out.vrRightAimOrigin = vrRightAimOrigin;
     out.vrRightAimDir = vrRightAimDir;
     out.vrLeftHandVelocity = vrLeftHandVelocity;
     out.vrRightHandVelocity = vrRightHandVelocity;
+    out.vrLeftHandPos = vrLeftHandPos;
+    out.vrRightHandPos = vrRightHandPos;
 
     // 8. Commit previous held states & clear per-frame latches / mouse deltas
     this.prevSwingHeld = swingHeld;
@@ -736,6 +798,12 @@ export class InputManager {
       s.cameraCyclePressed = false;
       s.hasCameraDirectSelect = false;
       s.cameraDirectSelect = null;
+      s.hasAttackPressed = false;
+      s.attackPressed = false;
+      s.hasWebShotPressed = false;
+      s.webShotPressed = false;
+      s.hasDodgePressed = false;
+      s.dodgePressed = false;
       s.hasVrLeftAimOrigin = false;
       s.vrLeftAimOrigin = null;
       s.hasVrLeftAimDir = false;
@@ -748,6 +816,10 @@ export class InputManager {
       s.vrLeftHandVelocity = null;
       s.hasVrRightHandVelocity = false;
       s.vrRightHandVelocity = null;
+      s.hasVrLeftHandPos = false;
+      s.vrLeftHandPos = null;
+      s.hasVrRightHandPos = false;
+      s.vrRightHandPos = null;
       return;
     }
 
@@ -822,6 +894,21 @@ export class InputManager {
       s.cameraDirectSelect = override.cameraDirectSelect;
     }
 
+    s.hasAttackPressed = override.attackPressed !== undefined;
+    if (override.attackPressed !== undefined) {
+      s.attackPressed = override.attackPressed;
+    }
+
+    s.hasWebShotPressed = override.webShotPressed !== undefined;
+    if (override.webShotPressed !== undefined) {
+      s.webShotPressed = override.webShotPressed;
+    }
+
+    s.hasDodgePressed = override.dodgePressed !== undefined;
+    if (override.dodgePressed !== undefined) {
+      s.dodgePressed = override.dodgePressed;
+    }
+
     s.hasVrLeftAimOrigin = override.vrLeftAimOrigin !== undefined;
     if (override.vrLeftAimOrigin !== undefined) {
       s.vrLeftAimOrigin =
@@ -865,6 +952,22 @@ export class InputManager {
       s.vrRightHandVelocity =
         override.vrRightHandVelocity !== null
           ? this.synthVrRightHandVelocity.copy(override.vrRightHandVelocity)
+          : null;
+    }
+
+    s.hasVrLeftHandPos = override.vrLeftHandPos !== undefined;
+    if (override.vrLeftHandPos !== undefined) {
+      s.vrLeftHandPos =
+        override.vrLeftHandPos !== null
+          ? this.synthVrLeftHandPos.copy(override.vrLeftHandPos)
+          : null;
+    }
+
+    s.hasVrRightHandPos = override.vrRightHandPos !== undefined;
+    if (override.vrRightHandPos !== undefined) {
+      s.vrRightHandPos =
+        override.vrRightHandPos !== null
+          ? this.synthVrRightHandPos.copy(override.vrRightHandPos)
           : null;
     }
   }
@@ -912,6 +1015,9 @@ export class InputManager {
     this.glideToggleLatch = false;
     this.cameraCycleLatch = false;
     this.cameraDirectSelectLatch = null;
+    this.attackLatch = false;
+    this.webShotLatch = false;
+    this.dodgeLatch = false;
   }
 
   private clearLiveInputs(): void {
@@ -940,6 +1046,7 @@ export class InputManager {
     this.prevPadCircle = false;
     this.prevPadSquare = false;
     this.prevPadTriangle = false;
+    this.prevPadR1 = false;
     this.prevPadL1R1 = false;
     this.prevPadR3 = false;
   }
@@ -1021,7 +1128,8 @@ export class InputManager {
       code === 'ArrowUp' ||
       code === 'ArrowDown' ||
       code === 'ArrowLeft' ||
-      code === 'ArrowRight'
+      code === 'ArrowRight' ||
+      (code === 'AltLeft' && this.pointerLocked)
     ) {
       e.preventDefault();
     }
@@ -1045,7 +1153,20 @@ export class InputManager {
         this.pointLaunchLatch = true;
         break;
       case 'KeyF':
+        // Combat melee strike (prioritized by main.ts when enemy in range) + airborne Web-Wings Glide toggle
+        this.attackLatch = true;
         this.glideToggleLatch = true;
+        break;
+      case 'KeyQ':
+        // Quick impact web-shot (avoid conflicting with Alt+Q quality tier hotkey)
+        if (!e.altKey && !e.metaKey) {
+          this.webShotLatch = true;
+        }
+        break;
+      case 'KeyC':
+      case 'AltLeft':
+        // Combat Spider-Sense dodge (KeyC hold also preserves airborne dive-bomb)
+        this.dodgeLatch = true;
         break;
       case 'KeyV':
         this.cameraCycleLatch = true;

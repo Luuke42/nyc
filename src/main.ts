@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type {
   CameraMode,
+  EncounterLocationKind,
   HeroPhysicsState,
   InputSnapshot,
   TimeOfDayPreset,
@@ -41,6 +42,7 @@ import { InputManager } from './input/inputManager';
 import { TrafficSystem } from './simulation/trafficSystem';
 import { LivingCityExtras } from './simulation/pedestrianAndAirTraffic';
 import { SoundEngine } from './audio/soundEngine';
+import { EnemyManager, type CombatTelemetry } from './combat/enemyManager';
 import { HudAndMenu } from './ui/hudAndMenu';
 import { ManhattanMinimap } from './ui/minimap';
 
@@ -61,6 +63,9 @@ export interface SuperHeroNycDebugApi {
   teleport: (x: number, y: number, z: number, yaw?: number) => void;
   setCameraAngles: (yaw: number, pitch: number) => void;
   setSyntheticInput: (override: Partial<InputSnapshot> | null) => void;
+  spawnEncounter: (kind?: EncounterLocationKind) => boolean;
+  clearEncounter: () => void;
+  getCombatTelemetry: () => CombatTelemetry;
   getSpawns: () => SpawnPoint[];
   getLandmarks: () => typeof MANHATTAN_LANDMARKS;
   getTelemetry: () => {
@@ -222,7 +227,7 @@ async function bootstrap(): Promise<void> {
   const landmarks = new LandmarkManager(scene, terrain, streamer);
   const sketchfabProps = new SketchfabCityProps(scene, terrain, streamer);
 
-  // 5. Audio, Physics, 100% Procedural IK Animator & Web-Line Renderer
+  // 5. Audio, Physics, Combat Enemies, 100% Procedural IK Animator & Web-Line Renderer
   const sound = new SoundEngine();
   vfx.setLightningCallback((distanceM, intensity) => {
     sound.playThunder(distanceM, intensity);
@@ -231,6 +236,57 @@ async function bootstrap(): Promise<void> {
   const heroAnimator = new ProceduralHeroAnimator(scene);
   const webLines = new WebLineRenderer(scene);
   const inputManager = new InputManager(canvas);
+
+  const combatUpScratch = new THREE.Vector3(0, 1, 0);
+  const enemyManager = new EnemyManager(scene, streamer, {
+    onPunchHit: (pos, normal, heavy, comboStep, handSide) => {
+      sound.playPunchImpact(heavy, comboStep);
+      vfx.spawnCombatImpactSparks(pos, normal, heavy);
+      pulseXrHaptics(renderer, handSide ?? 'both', heavy ? 0.92 : 0.62, heavy ? 55 : 32);
+    },
+    onWebShotFired: (side) => {
+      sound.playWebShoot(side);
+      pulseXrHaptics(renderer, side, 0.45, 24);
+    },
+    onWebShotHit: (pos, normal, cocooned) => {
+      if (cocooned) {
+        sound.playWebCocoonWrap();
+        pulseXrHaptics(renderer, 'both', 0.72, 48);
+      } else {
+        sound.playWebShotImpact();
+      }
+      vfx.spawnWebCocoonBurst(pos, normal);
+    },
+    onEnemyDefeated: (pos, archetype) => {
+      if (archetype === 'heavy') {
+        vfx.spawnHeavyShockwave(pos);
+      } else {
+        vfx.spawnCombatImpactSparks(pos, combatUpScratch, true);
+      }
+    },
+    onSpiderSense: (_threatDir, urgency) => {
+      sound.playSpiderSenseWarn();
+      pulseXrHaptics(renderer, 'both', Math.min(0.45, urgency * 0.45), 22);
+    },
+    onPerfectDodge: () => {
+      sound.playPerfectDodge();
+      pulseXrHaptics(renderer, 'both', 0.55, 36);
+    },
+    onEnemyBlasterShot: () => {
+      sound.playEnemyBlasterShot();
+    },
+    onHeroDamaged: () => {
+      sound.playLanding(14);
+      pulseXrHaptics(renderer, 'both', 0.88, 65);
+    },
+    onEncounterCleared: () => {
+      sound.playEncounterCleared();
+      pulseXrHaptics(renderer, 'both', 0.65, 60);
+    },
+    onHeroCombatPose: (kind, targetPos) => {
+      heroAnimator.triggerCombatPose(kind, targetPos);
+    },
+  });
 
   const spawns = getDefaultSpawnPoints();
   const initialSpawn = spawns[0]; // Empire State Building — iconic 5th Ave view
@@ -315,6 +371,7 @@ async function bootstrap(): Promise<void> {
     traffic.setBudget(profile.maxVehicles);
     livingCity.setBudget(profile.maxPedestrians);
     vfx.setBudget(profile.maxRainParticles, profile.maxSteamPlumes);
+    enemyManager.setBudget(profile.tier === 'quest3s-mobile');
     const presenting = webxr.isPresenting();
     post.setEnabled(profile.enablePostProcessing && !presenting);
     if (!presenting) {
@@ -394,6 +451,14 @@ async function bootstrap(): Promise<void> {
     },
     onSelectWeather: (weather) => {
       setWeather(weather);
+    },
+    onSpawnEncounter: (kind) => {
+      cameraSystem.camera.getWorldDirection(camFwdScratch);
+      enemyManager.forceSpawnEncounter(kind, heroController.state.position, camFwdScratch);
+      hud.setMenuOpen(false);
+      if (playing && !webxr.isPresenting()) {
+        inputManager.requestPointerLock();
+      }
     },
     onTeleportLandmark: (spawn) => {
       teleportTo(spawn.x, spawn.y, spawn.z, spawn.yaw);
@@ -543,6 +608,7 @@ async function bootstrap(): Promise<void> {
       inputManager.dispose();
       sound.dispose();
       webxr.dispose();
+      enemyManager.dispose();
       heroAnimator.dispose();
       webLines.dispose();
       landmarks.dispose();
@@ -612,6 +678,8 @@ async function bootstrap(): Promise<void> {
   const leftHandWorld = new THREE.Vector3();
   const rightHandWorld = new THREE.Vector3();
   const camWorldPos = new THREE.Vector3();
+  const camFwdScratch = new THREE.Vector3(0, 0, -1);
+  const vrEnemyTargetScratch = new THREE.Vector3();
   const lightningDirScratch = new THREE.Vector3(0, 0.5, -0.866);
   const sunScreenProj = { x: 0.5, y: 0.5, visible: 0 };
 
@@ -619,7 +687,7 @@ async function bootstrap(): Promise<void> {
 
   // 9. Expose Automation / Robot-Swinger Debug API
   window.__SUPER_HERO_NYC__ = {
-    version: '2.3.0',
+    version: '2.4.0',
     isReady: () => worldReady && streamer.getLoadedTileCount() > 0,
     startNow: () => {
       playing = true;
@@ -652,6 +720,14 @@ async function bootstrap(): Promise<void> {
     setSyntheticInput: (override) => {
       inputManager.setSyntheticOverride(override);
     },
+    spawnEncounter: (kind?: EncounterLocationKind) => {
+      cameraSystem.camera.getWorldDirection(camFwdScratch);
+      return enemyManager.forceSpawnEncounter(kind, heroController.state.position, camFwdScratch);
+    },
+    clearEncounter: () => {
+      enemyManager.clearEncounter();
+    },
+    getCombatTelemetry: () => enemyManager.getCombatTelemetry(),
     getSpawns: () => spawns,
     getLandmarks: () => MANHATTAN_LANDMARKS,
     getTelemetry: () => {
@@ -814,6 +890,57 @@ async function bootstrap(): Promise<void> {
       st.state = 'perching';
       st.grounded = true;
     } else if (!isMenuPaused) {
+      // Combat input priority before web-swinging (VR wrist aimed at enemy -> Impact Web; close-range grounded LMB -> Punch!)
+      if (enemyManager.shouldConsumeSwingForCombat(input, st, cameraSystem.mode)) {
+        if (cameraSystem.mode === 'vr') {
+          if (
+            input.swingPressed &&
+            input.vrRightAimOrigin &&
+            input.vrRightAimDir &&
+            enemyManager.findVrEnemyTarget(
+              input.vrRightAimOrigin,
+              input.vrRightAimDir,
+              45.0,
+              vrEnemyTargetScratch
+            )
+          ) {
+            enemyManager.fireVrWebShot('right', input);
+            input.swingPressed = false;
+            input.swingHeld = false;
+          }
+          if (
+            input.swingLeftPressed &&
+            input.vrLeftAimOrigin &&
+            input.vrLeftAimDir &&
+            enemyManager.findVrEnemyTarget(
+              input.vrLeftAimOrigin,
+              input.vrLeftAimDir,
+              45.0,
+              vrEnemyTargetScratch
+            )
+          ) {
+            enemyManager.fireVrWebShot('left', input);
+            input.swingLeftPressed = false;
+            input.swingLeftHeld = false;
+          }
+        } else {
+          input.attackPressed = true;
+          input.swingPressed = false;
+          input.swingHeld = false;
+        }
+      }
+      // Prioritize combat strike/dodge over glide/web-zip when fighting an active nearby squad
+      const combatTelQuick = enemyManager.getCombatTelemetry();
+      const nearEnemies = combatTelQuick.encounterActive && combatTelQuick.encounterDistanceM < 32.0;
+      if (nearEnemies) {
+        if (input.attackPressed) {
+          input.glideTogglePressed = false;
+          input.pointLaunchPressed = false;
+        }
+        if (input.dodgePressed) {
+          input.webZipPressed = false;
+        }
+      }
       heroController.step(dt, input, cameraSystem.camera, cameraSystem.mode === 'vr');
     }
 
@@ -854,6 +981,30 @@ async function bootstrap(): Promise<void> {
       heroAnimator.getHandWorldPos('right', rightHandWorld);
     }
     webLines.update(elapsedSec, st, leftHandWorld, rightHandWorld);
+
+    // Update Dynamic Manhattan Street & Rooftop Enemies, VR Physical Punches & Spider-Sense!
+    const combatRes = enemyManager.update(
+      dt,
+      elapsedSec,
+      st,
+      input,
+      cameraSystem.camera,
+      cameraSystem.mode,
+      playing && !isMenuPaused,
+      leftHandWorld,
+      rightHandWorld
+    );
+    if (cameraSystem.mode === 'vr') {
+      webxr.setCombatTargetVisual(
+        'left',
+        combatRes.vrLeftTargetLocked ? combatRes.vrLeftTargetPos : null
+      );
+      webxr.setCombatTargetVisual(
+        'right',
+        combatRes.vrRightTargetLocked ? combatRes.vrRightTargetPos : null
+      );
+    }
+    minimap.setCrimeRadar(enemyManager.getRadarEncounter(), enemyManager.getRadarEnemies());
 
     // Stream 1:1 Manhattan Tiles & Rebuild Traffic/Pedestrian Street Lanes When Needed
     streamer.update(st.position, st.velocity);

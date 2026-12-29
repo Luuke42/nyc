@@ -2330,8 +2330,8 @@ function compileBuilding(
   } = _palette;
   const corniceTargetAcc = useSandstoneCornice ? facadeAcc : podiumAcc;
 
-  // Register exact polygon collider
-  colliders.push({
+  // Register exact polygon collider (augmented with setback topRing & mechanical penthouse OBB below)
+  const buildingCollider: BuildingCollider = {
     id: b.id,
     minX: b.minX,
     maxX: b.maxX,
@@ -2343,7 +2343,8 @@ function compileBuilding(
     cz: b.cz,
     ring: b.ring,
     flags: b.flags,
-  });
+  };
+  colliders.push(buildingCollider);
 
   const baseTris = earcut(ring);
   const [safeCx, safeCz] = findSafeInteriorPoint(ring, cx, cz, baseTris);
@@ -2800,6 +2801,7 @@ function compileBuilding(
     const [tCx, tCz] = findSafeInteriorPoint(topRing, safeCx, safeCz, topTris);
     topCx = tCx;
     topCz = tCz;
+    buildingCollider.topRing = topRing;
   } else {
     const shaftUnderShadow = hasBeveledRoofCornice ? 2.0 : height >= 24.0 ? 1.45 : 1.15;
     emitFacadeShaftWalls(
@@ -3188,6 +3190,16 @@ function compileBuilding(
         );
         penthouseCrownTopY = bulkCapTopY;
       }
+
+      buildingCollider.penthouse = {
+        cx: phCx,
+        cz: phCz,
+        halfW: (phW + 0.34) * 0.5,
+        halfD: (phD + 0.34) * 0.5,
+        cosA: Math.cos(topFrame.angle),
+        sinA: Math.sin(topFrame.angle),
+        topY: penthouseCrownTopY,
+      };
     }
   }
 

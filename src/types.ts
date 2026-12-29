@@ -73,12 +73,18 @@ export interface InputSnapshot {
   cameraCyclePressed: boolean;
   /** 1=3rd, 2=1st, 3=VR/VR-sim */
   cameraDirectSelect: CameraMode | null;
+  /** Combat inputs (Desktop Keyboard/Mouse, Gamepad & Quest 3S VR) */
+  attackPressed?: boolean;
+  webShotPressed?: boolean;
+  dodgePressed?: boolean;
   vrLeftAimOrigin: THREE.Vector3 | null;
   vrLeftAimDir: THREE.Vector3 | null;
   vrRightAimOrigin: THREE.Vector3 | null;
   vrRightAimDir: THREE.Vector3 | null;
   vrLeftHandVelocity: THREE.Vector3 | null;
   vrRightHandVelocity: THREE.Vector3 | null;
+  vrLeftHandPos?: THREE.Vector3 | null;
+  vrRightHandPos?: THREE.Vector3 | null;
 }
 
 export interface HeroPhysicsState {
@@ -114,6 +120,16 @@ export interface HeroPhysicsState {
   webWingsOpen: number; // 0..1 smooth deployment
 }
 
+export interface BuildingPenthouseOBB {
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfD: number;
+  cosA: number;
+  sinA: number;
+  topY: number;
+}
+
 export interface BuildingCollider {
   id: number;
   minX: number;
@@ -126,6 +142,10 @@ export interface BuildingCollider {
   cz: number;
   ring: Float32Array;
   flags: number;
+  /** Actual upper rooftop polygon ring (inset on NYC 1916 zoning setback towers). */
+  topRing?: Float32Array;
+  /** Exact mechanical penthouse OBB footprint so rooftop squads stay strictly on open-sky deck. */
+  penthouse?: BuildingPenthouseOBB;
 }
 
 export interface SpatialWorldQuery {
@@ -170,4 +190,23 @@ export interface LightingState {
   exposure?: number; // physically-calibrated ACES tone-mapping exposure
   sunVisibility?: number; // 0..1 sun disk occlusion by cloud/storm deck
   nightEmissive: number; // 0..1 interior & neon window intensity
+}
+
+export type EnemyArchetype = 'brawler' | 'marksman' | 'heavy';
+
+export type EncounterLocationKind = 'street' | 'rooftop';
+
+export interface RadarEnemyBlip {
+  x: number;
+  z: number;
+  archetype: EnemyArchetype;
+  telegraphing: boolean;
+}
+
+export interface RadarEncounterMarker {
+  x: number;
+  y: number;
+  z: number;
+  kind: EncounterLocationKind;
+  remaining: number;
 }

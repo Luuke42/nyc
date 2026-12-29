@@ -22,9 +22,10 @@ export interface HudCallbacks {
   onToggleMinimap: () => void;
   onSelectQuality?: (tier: 'auto' | 'quest3s-mobile' | 'pc-balanced' | 'pc-ultra') => void;
   onMenuOpenChange?: (open: boolean) => void;
+  onSpawnEncounter?: (kind: 'street' | 'rooftop') => void;
 }
 
-const APP_VERSION = 'v2.3.0';
+const APP_VERSION = 'v2.4.0';
 
 const CAMERA_LABELS: Record<CameraMode, string> = {
   'third-person': '3RD',
@@ -873,12 +874,80 @@ export class HudAndMenu {
     }
     travelSection.append(travelHead, landmarkGrid);
 
+    // -- Right 1b: On-Demand Crime Dispatch (Command Menu ONLY — never on gameplay HUD!) --
+    const crimeSection = createEl('section', 'shny-section');
+    const crimeHead = createEl('div', 'shny-section-head');
+    crimeHead.append(
+      createEl('h3', 'shny-section-title', 'Active Patrol'),
+      createEl('span', 'shny-section-meta', 'Spawn Nearby')
+    );
+
+    const crimeGrid = createEl('div', 'shny-tod-grid');
+    const crimePresets: ReadonlyArray<{
+      kind: 'street' | 'rooftop';
+      title: string;
+      subtitle: string;
+      badge: string;
+      tooltip: string;
+    }> = [
+      {
+        kind: 'street',
+        title: 'Street Crime',
+        subtitle: 'Avenue ambush nearby',
+        badge: 'STREET',
+        tooltip: 'Spawn a street-level crime encounter nearby in Manhattan',
+      },
+      {
+        kind: 'rooftop',
+        title: 'Rooftop Raid',
+        subtitle: 'High-altitude ambush',
+        badge: 'ROOFTOP',
+        tooltip: 'Spawn a rooftop raid encounter on a nearby Manhattan tower',
+      },
+    ];
+
+    for (const preset of crimePresets) {
+      const btn = createEl('button', 'shny-landmark-card');
+      btn.type = 'button';
+      btn.title = preset.tooltip;
+      btn.style.padding = '8px 11px';
+
+      const leftWrap = createEl('span');
+      leftWrap.style.display = 'inline-flex';
+      leftWrap.style.alignItems = 'center';
+      leftWrap.style.gap = '9px';
+      leftWrap.style.minWidth = '0';
+
+      const dot = createEl('span', 'shny-live-dot');
+      dot.style.flexShrink = '0';
+
+      const textWrap = createEl('span', 'shny-landmark-text');
+      textWrap.append(
+        createEl('span', 'shny-landmark-name', preset.title),
+        createEl('span', 'shny-landmark-district', preset.subtitle)
+      );
+      leftWrap.append(dot, textWrap);
+
+      const badge = createEl('span', 'shny-landmark-alt', preset.badge);
+      badge.style.color = '#ffc8cf';
+      badge.style.borderColor = 'rgba(255, 76, 82, 0.36)';
+      badge.style.background = 'rgba(230, 36, 41, 0.16)';
+
+      btn.append(leftWrap, badge);
+      btn.addEventListener('click', () => {
+        this.callbacks.onSpawnEncounter?.(preset.kind);
+        this.setMenuOpen(false);
+      });
+      crimeGrid.append(btn);
+    }
+    crimeSection.append(crimeHead, crimeGrid);
+
     // -- Right 2: Controls Cheat-Sheet --
     const cheatSection = createEl('section', 'shny-section');
     const cheatHead = createEl('div', 'shny-section-head');
     cheatHead.append(
       createEl('h3', 'shny-section-title', 'Controls'),
-      createEl('span', 'shny-section-meta', 'Keyboard · Mouse · Gamepad')
+      createEl('span', 'shny-section-meta', 'Keyboard · Mouse · Gamepad · VR')
     );
 
     const cheatGrid = createEl('div', 'shny-cheatsheet');
@@ -892,9 +961,49 @@ export class HudAndMenu {
       row.append(action, keys);
       cheatGrid.append(row);
     }
+
+    // Clean 1-row Combat Controls line inside Command Menu cheatsheet ONLY
+    const combatControlsRow = createEl('div', 'shny-cheat-row');
+    combatControlsRow.style.gridColumn = '1 / -1';
+    combatControlsRow.style.marginTop = '3px';
+    combatControlsRow.style.paddingTop = '7px';
+    combatControlsRow.style.borderTop = '1px solid rgba(255, 255, 255, 0.085)';
+    combatControlsRow.style.flexWrap = 'wrap';
+    combatControlsRow.style.gap = '6px 10px';
+
+    const combatLabel = createEl('span', 'shny-cheat-action', 'Combat Controls');
+    combatLabel.style.color = '#ff9da6';
+    combatLabel.style.fontWeight = '700';
+
+    const combatStrip = createEl('span', 'shny-cheat-keys');
+    combatStrip.style.flexWrap = 'wrap';
+    combatStrip.style.gap = '5px';
+    combatStrip.style.fontSize = '10.5px';
+    combatStrip.style.color = 'rgba(218, 228, 246, 0.86)';
+
+    const appendCombatCue = (keyText: string | null, labelText: string, addSep: boolean): void => {
+      if (addSep) {
+        const sep = createEl('span', undefined, '·');
+        sep.style.opacity = '0.45';
+        combatStrip.append(sep);
+      }
+      if (keyText) {
+        combatStrip.append(createEl('kbd', 'shny-kbd', keyText));
+      }
+      combatStrip.append(document.createTextNode(labelText));
+    };
+
+    appendCombatCue('F / LMB', 'Strike', false);
+    appendCombatCue('Q', 'Web-Shot', true);
+    appendCombatCue('C / Alt', 'Dodge', true);
+    appendCombatCue(null, 'VR: Punch & Aim Web', true);
+
+    combatControlsRow.append(combatLabel, combatStrip);
+    cheatGrid.append(combatControlsRow);
+
     cheatSection.append(cheatHead, cheatGrid);
 
-    rightCol.append(travelSection, cheatSection);
+    rightCol.append(travelSection, crimeSection, cheatSection);
     menuBody.append(leftCol, rightCol);
     menuPanel.append(menuHeader, menuBody);
     this.menuBackdrop.append(menuPanel);

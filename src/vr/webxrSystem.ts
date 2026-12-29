@@ -169,7 +169,11 @@ interface HandRuntimeState {
   // World-space output vectors (exposed via InputSnapshot without allocation)
   aimOrigin: THREE.Vector3;
   aimDir: THREE.Vector3;
+  handPos: THREE.Vector3;
   handVelocity: THREE.Vector3;
+  // Diegetic combat target-lock override (set via setCombatTargetVisual)
+  combatTargetActive: boolean;
+  combatTargetPos: THREE.Vector3;
   // Previous rig-local position for physical velocity calculation
   hasPrevLocalPos: boolean;
   prevLocalPos: THREE.Vector3;
@@ -2113,6 +2117,7 @@ export class WebXRSystem {
   // Real VR secondary button edge & tap-vs-hold tracking (Quest 3S Touch Plus A/X & B/Y)
   private prevVrJumpHeld = false;
   private prevVrSecondaryHeld = false;
+  private prevVrLeftSecondaryHeld = false;
   private vrSecondaryHoldTimer = 0;
   private vrSecondaryStartedWithForward = false;
   private vrSecondaryActionFired = false;
@@ -2139,6 +2144,11 @@ export class WebXRSystem {
   private readonly _colLockCyan = new THREE.Color(0x38f6ff);
   private readonly _colLockGold = new THREE.Color(0xffd452);
   private readonly _colThwipWhite = new THREE.Color(0xd8ffff);
+  private readonly _colHaloCyan = new THREE.Color(0x28f2ff);
+  private readonly _colHaloGold = new THREE.Color(0xffcc44);
+  private readonly _colCombatCrimson = new THREE.Color(0xff2842);
+  private readonly _colCombatGold = new THREE.Color(0xffc93c);
+  private readonly _colCombatCore = new THREE.Color(0xfff1cc);
 
   // Bound event listeners for clean removal on dispose()
   private readonly onSessionEndBound: () => void;
@@ -2277,7 +2287,10 @@ export class WebXRSystem {
       anchorNormal: new THREE.Vector3(0, 0, 1),
       aimOrigin: new THREE.Vector3(),
       aimDir: new THREE.Vector3(0, 0, -1),
+      handPos: new THREE.Vector3(),
       handVelocity: new THREE.Vector3(),
+      combatTargetActive: false,
+      combatTargetPos: new THREE.Vector3(),
       hasPrevLocalPos: false,
       prevLocalPos: new THREE.Vector3(),
       thwipBlend: 0,
@@ -2317,6 +2330,7 @@ export class WebXRSystem {
       st.locked = false;
       st.prevLocked = false;
       st.lockedBuildingId = -1;
+      st.combatTargetActive = false;
       st.lockFlash = 0;
       st.handVelocity.set(0, 0, 0);
       this.clearXRHandPinchLatch(index);
@@ -2577,6 +2591,7 @@ export class WebXRSystem {
     this.leftState.prevTriggerHeld = false;
     this.leftState.gripHeld = false;
     this.leftState.prevGripHeld = false;
+    this.leftState.combatTargetActive = false;
     this.leftState.hasPrevLocalPos = false;
 
     this.rightState.connected = false;
@@ -2589,10 +2604,12 @@ export class WebXRSystem {
     this.rightState.prevTriggerHeld = false;
     this.rightState.gripHeld = false;
     this.rightState.prevGripHeld = false;
+    this.rightState.combatTargetActive = false;
     this.rightState.hasPrevLocalPos = false;
 
     this.prevVrJumpHeld = false;
     this.prevVrSecondaryHeld = false;
+    this.prevVrLeftSecondaryHeld = false;
     this.vrSecondaryHoldTimer = 0;
     this.vrSecondaryStartedWithForward = false;
     this.vrSecondaryActionFired = false;
@@ -2713,8 +2730,11 @@ export class WebXRSystem {
       this.rightState.simSwayY = 0;
       this.leftState.hasPrevLocalPos = false;
       this.rightState.hasPrevLocalPos = false;
+      this.leftState.combatTargetActive = false;
+      this.rightState.combatTargetActive = false;
       this.prevVrJumpHeld = false;
       this.prevVrSecondaryHeld = false;
+      this.prevVrLeftSecondaryHeld = false;
       this.vrSecondaryHoldTimer = 0;
       this.vrSecondaryStartedWithForward = false;
       this.vrSecondaryActionFired = false;
@@ -2728,6 +2748,8 @@ export class WebXRSystem {
       input.vrRightAimDir = null;
       input.vrLeftHandVelocity = null;
       input.vrRightHandVelocity = null;
+      input.vrLeftHandPos = null;
+      input.vrRightHandPos = null;
       return;
     }
 
@@ -2936,7 +2958,8 @@ export class WebXRSystem {
 
     // 3. Face Buttons (Quest 3S Touch Plus xr-standard):
     //    - A / X (buttons[4]) = Jump / Apex Release Launch
-    //    - B / Y (buttons[5]) = Toggle Web-Wings Glide (or Web-Zip on quick tap while holding forward!)
+    //    - Y (left buttons[5]) = Combat Dodge (edge press) + Toggle Web-Wings Glide / Web-Zip outside combat
+    //    - B (right buttons[5]) = Toggle Web-Wings Glide (or Web-Zip on quick tap while holding forward!)
     //    - Right Thumbstick Click (buttons[3]) = Direct Web-Zip shortcut
     const leftJumpNow = isXrButtonPressed(leftGp, 4);
     const rightJumpNow = isXrButtonPressed(rightGp, 4);
@@ -2951,7 +2974,15 @@ export class WebXRSystem {
     if (!jumpNow && this.prevVrJumpHeld) input.jumpReleased = true;
     this.prevVrJumpHeld = jumpNow;
 
-    const secondaryNow = isXrButtonPressed(leftGp, 5) || isXrButtonPressed(rightGp, 5);
+    const leftSecondaryNow = isXrButtonPressed(leftGp, 5);
+    const rightSecondaryNow = isXrButtonPressed(rightGp, 5);
+    const secondaryNow = leftSecondaryNow || rightSecondaryNow;
+
+    // Left Y (buttons[5]) edge press emits zero-latency combat dodge without breaking Glide/Zip
+    if (leftSecondaryNow && !this.prevVrLeftSecondaryHeld) {
+      input.dodgePressed = true;
+    }
+    this.prevVrLeftSecondaryHeld = leftSecondaryNow;
     const holdingForward =
       leftStickForward >= VR_SECONDARY_WEB_ZIP_FORWARD_MIN ||
       input.moveZ >= VR_SECONDARY_WEB_ZIP_FORWARD_MIN;
@@ -3032,17 +3063,19 @@ export class WebXRSystem {
       anchorFinder
     );
 
-    // 6. Write zero-allocation world-space VR aim & physical hand velocities into InputSnapshot
+    // 6. Write zero-allocation world-space VR aim, hand positions & physical hand velocities into InputSnapshot
     //    only for controllers that have reported a valid tracked pose (preserving synthetic QA overrides)
     if (leftTracked) {
       if (input.vrLeftAimOrigin === null) input.vrLeftAimOrigin = this.leftState.aimOrigin;
       if (input.vrLeftAimDir === null) input.vrLeftAimDir = this.leftState.aimDir;
       if (input.vrLeftHandVelocity === null) input.vrLeftHandVelocity = this.leftState.handVelocity;
+      if (input.vrLeftHandPos == null) input.vrLeftHandPos = this.leftState.handPos;
     }
     if (rightTracked) {
       if (input.vrRightAimOrigin === null) input.vrRightAimOrigin = this.rightState.aimOrigin;
       if (input.vrRightAimDir === null) input.vrRightAimDir = this.rightState.aimDir;
       if (input.vrRightHandVelocity === null) input.vrRightHandVelocity = this.rightState.handVelocity;
+      if (input.vrRightHandPos == null) input.vrRightHandPos = this.rightState.handPos;
     }
   }
 
@@ -3216,9 +3249,10 @@ export class WebXRSystem {
       state.prevLocalPos.copy(this._tmpV1);
     }
 
-    // 2. Compute exact world-space spinneret origin & forward aim direction
+    // 2. Compute exact world-space spinneret origin, hand position & forward aim direction
     handRig.nozzleAnchor.updateWorldMatrix(true, false);
     handRig.nozzleAnchor.getWorldPosition(state.aimOrigin);
+    state.handPos.copy(state.aimOrigin);
     ctrl.getWorldQuaternion(this._tmpQ1);
     state.aimDir.copy(NEG_UNIT_Z).applyQuaternion(this._tmpQ1).normalize();
 
@@ -3323,7 +3357,7 @@ export class WebXRSystem {
       anchorFinder
     );
 
-    // 4. Populate InputSnapshot with zero-allocation aim rays & simulated pull velocities
+    // 4. Populate InputSnapshot with zero-allocation aim rays, hand positions & simulated pull velocities
     //    (preserving explicit synthetic QA overrides when provided)
     if (input.vrLeftAimOrigin === null) input.vrLeftAimOrigin = this.leftState.aimOrigin;
     if (input.vrLeftAimDir === null) input.vrLeftAimDir = this.leftState.aimDir;
@@ -3331,6 +3365,8 @@ export class WebXRSystem {
     if (input.vrRightAimDir === null) input.vrRightAimDir = this.rightState.aimDir;
     if (input.vrLeftHandVelocity === null) input.vrLeftHandVelocity = this.leftState.handVelocity;
     if (input.vrRightHandVelocity === null) input.vrRightHandVelocity = this.rightState.handVelocity;
+    if (input.vrLeftHandPos == null) input.vrLeftHandPos = this.leftState.handPos;
+    if (input.vrRightHandPos == null) input.vrRightHandPos = this.rightState.handPos;
   }
 
   private updateDesktopSimMountPose(
@@ -3381,9 +3417,10 @@ export class WebXRSystem {
     world: SpatialWorldQuery,
     anchorFinder: WebAnchorFinder
   ): void {
-    // Exact spinneret world position
+    // Exact spinneret world position & hand world position
     handRig.nozzleAnchor.updateWorldMatrix(true, false);
     handRig.nozzleAnchor.getWorldPosition(state.aimOrigin);
+    state.handPos.copy(state.aimOrigin);
 
     // Aim direction: left hand aims slightly left/center, right hand slightly right/center
     state.aimDir.set(aimOffsetX, aimOffsetY, -1.0).normalize().applyQuaternion(camWorldQuat);
@@ -3402,6 +3439,49 @@ export class WebXRSystem {
 
     this.updateAimLockAndVisuals(dt, state, handRig, aimRig, world, anchorFinder);
     this.animateHandRig(dt, state, handRig);
+  }
+
+  // -------------------------------------------------------------------------
+  // Diegetic VR Combat Target-Lock Visual Override (Zero Allocations!)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Shifts the specified hand's VR aim beam, 3D lock reticle & wrist LED to vivid crimson-gold
+   * when aimed at an enemy; reverts immediately to electric-cyan building lock when `null`.
+   */
+  setCombatTargetVisual(side: HandSide, enemyWorldPos: THREE.Vector3 | null): void {
+    if (this.disposed) return;
+    const isLeft = side === 'left';
+    const state = isLeft ? this.leftState : this.rightState;
+    const handRig = isLeft ? this.leftHandRig : this.rightHandRig;
+    const aimRig = isLeft ? this.leftAimRig : this.rightAimRig;
+
+    const validTarget =
+      enemyWorldPos !== null &&
+      Number.isFinite(enemyWorldPos.x) &&
+      Number.isFinite(enemyWorldPos.y) &&
+      Number.isFinite(enemyWorldPos.z);
+
+    if (validTarget) {
+      const newlyLocked = !state.combatTargetActive;
+      const switchedTarget =
+        !newlyLocked && state.combatTargetPos.distanceToSquared(enemyWorldPos) > 1.2 * 1.2;
+      state.combatTargetActive = true;
+      state.combatTargetPos.copy(enemyWorldPos);
+      if (newlyLocked || switchedTarget) {
+        state.lockFlash = 1.0;
+        if (this.isPresenting()) {
+          pulseGamepadHaptics(state.inputSource, 0.22, 18);
+        }
+      }
+    } else {
+      state.combatTargetActive = false;
+    }
+
+    // Apply immediately so same-frame EnemyManager updates after sampleIntoInput() have zero latency
+    if (handRig.root.visible) {
+      this.applyAimVisuals(state, handRig, aimRig);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -3447,7 +3527,7 @@ export class WebXRSystem {
 
       const bid = hit.buildingId;
       // Trigger subtle haptic tick + visual lock flash when acquiring a new building anchor
-      if (!state.prevLocked || (bid !== -1 && bid !== state.lockedBuildingId)) {
+      if (!state.combatTargetActive && (!state.prevLocked || (bid !== -1 && bid !== state.lockedBuildingId))) {
         state.lockFlash = 1.0;
         if (this.isPresenting()) {
           pulseGamepadHaptics(state.inputSource, 0.16, 16);
@@ -3462,11 +3542,32 @@ export class WebXRSystem {
 
     state.lockFlash = Math.max(0, state.lockFlash - dt * 4.2);
 
+    this.applyAimVisuals(state, handRig, aimRig);
+  }
+
+  private applyAimVisuals(
+    state: HandRuntimeState,
+    handRig: HeroHandVisualRig,
+    aimRig: HeroAimVisualRig
+  ): void {
+    const combatLock = state.combatTargetActive;
+    const buildingLock = !combatLock && state.locked;
+
     // 1. Update sleek glowing diegetic aiming beam
     aimRig.beamMesh.visible = true;
     aimRig.beamMesh.position.copy(state.aimOrigin);
 
-    if (state.locked) {
+    let combatDist = VR_UNLOCKED_BEAM_LEN;
+    if (combatLock) {
+      this._tmpV1.subVectors(state.combatTargetPos, state.aimOrigin);
+      const exactLen = Math.max(0.25, this._tmpV1.length());
+      combatDist = exactLen;
+      this._tmpV1.divideScalar(exactLen);
+      this._tmpQ1.setFromUnitVectors(NEG_UNIT_Z, this._tmpV1);
+      aimRig.beamMesh.quaternion.copy(this._tmpQ1);
+      const beamRadiusScale = 1.08 + 0.38 * state.lockFlash;
+      aimRig.beamMesh.scale.set(beamRadiusScale, beamRadiusScale, exactLen);
+    } else if (buildingLock) {
       this._tmpV1.subVectors(state.anchorPos, state.aimOrigin);
       const exactLen = Math.max(0.25, this._tmpV1.length());
       this._tmpV1.divideScalar(exactLen);
@@ -3480,14 +3581,21 @@ export class WebXRSystem {
     }
 
     aimRig.beamUniforms.uTime.value = this.elapsedTime;
-    aimRig.beamUniforms.uLocked.value = state.locked ? 1.0 : 0.0;
+    aimRig.beamUniforms.uLocked.value = combatLock || buildingLock ? 1.0 : 0.0;
 
-    if (state.swingHeld) {
+    if (combatLock) {
+      // Vivid crimson-gold combat target lock beam for unmistakable wrist impact-web aiming
+      aimRig.beamUniforms.uOpacity.value = state.swingHeld
+        ? 0.32
+        : 0.72 + 0.24 * state.lockFlash;
+      aimRig.beamUniforms.uColorCore.value.copy(this._colCombatCrimson);
+      aimRig.beamUniforms.uColorEdge.value.copy(this._colCombatGold);
+    } else if (state.swingHeld) {
       // Dim targeting filament gently while the actual web strand is deployed
-      aimRig.beamUniforms.uOpacity.value = state.locked ? 0.18 : 0.08;
+      aimRig.beamUniforms.uOpacity.value = buildingLock ? 0.18 : 0.08;
       aimRig.beamUniforms.uColorCore.value.copy(this._colThwipWhite);
       aimRig.beamUniforms.uColorEdge.value.copy(this._colLockCyan);
-    } else if (state.locked) {
+    } else if (buildingLock) {
       // Vivid cyan-to-gold energy filament when locked onto a real Manhattan skyscraper
       aimRig.beamUniforms.uOpacity.value = 0.56 + 0.24 * state.lockFlash;
       aimRig.beamUniforms.uColorCore.value.copy(this._colLockCyan);
@@ -3499,8 +3607,46 @@ export class WebXRSystem {
       aimRig.beamUniforms.uColorEdge.value.copy(this._colIdleCyan);
     }
 
-    // 2. Update 3D Building-Lock Target Ring flush against the skyscraper facade
-    if (state.locked) {
+    // 2. Update 3D Target Reticle (Crimson-Gold Enemy Lock OR Electric-Cyan Skyscraper Lock)
+    if (combatLock) {
+      aimRig.targetRoot.visible = true;
+      // Face wrist cleanly and float 38cm in front of enemy torso/armor to prevent mesh clipping
+      this._tmpV2.copy(this._tmpV1).negate();
+      aimRig.targetRoot.position
+        .copy(state.combatTargetPos)
+        .addScaledVector(this._tmpV2, Math.min(0.38, combatDist * 0.25));
+
+      if (this._tmpV2.z < -0.999) {
+        aimRig.targetRoot.quaternion.set(0, 1, 0, 0);
+      } else {
+        aimRig.targetRoot.quaternion.setFromUnitVectors(UNIT_Z, this._tmpV2);
+      }
+
+      const baseScale = clamp(combatDist * 0.032, 0.26, 1.35);
+      const snapPop = 1.0 + 0.36 * state.lockFlash;
+      const breath = 1.0 + 0.06 * Math.sin(this.elapsedTime * 9.5);
+      aimRig.targetRoot.scale.setScalar(baseScale * snapPop * breath);
+
+      // High-energy counter-rotating combat lock reticle rings
+      const sideSign = state.side === 'left' ? 1 : -1;
+      aimRig.outerRing.rotation.z = this.elapsedTime * 1.75 * sideSign;
+      aimRig.innerRing.rotation.z = -this.elapsedTime * 2.65 * sideSign;
+      aimRig.diamondCore.rotation.z = Math.PI * 0.25 + this.elapsedTime * 1.2;
+
+      const goldMix = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(this.elapsedTime * 8.5)) + 0.25 * state.lockFlash;
+      aimRig.outerMat.color
+        .copy(this._colCombatCrimson)
+        .lerp(this._colCombatGold, clamp(goldMix * 0.42, 0, 1));
+      aimRig.innerMat.color.copy(this._colCombatGold);
+      aimRig.coreMat.color.copy(this._colCombatCore);
+      aimRig.outerMat.opacity = state.swingHeld ? 0.62 : 0.96;
+      aimRig.innerMat.opacity = state.swingHeld ? 0.66 : 0.98;
+      aimRig.coreMat.opacity = state.swingHeld ? 0.72 : 1.0;
+      aimRig.haloUniforms.uColorA.value.copy(this._colCombatCrimson);
+      aimRig.haloUniforms.uColorB.value.copy(this._colCombatGold);
+      aimRig.haloUniforms.uTime.value = this.elapsedTime;
+      aimRig.haloUniforms.uOpacity.value = state.swingHeld ? 0.45 : 0.88 + 0.22 * state.lockFlash;
+    } else if (buildingLock) {
       aimRig.targetRoot.visible = true;
       // Offset 14cm off facade along outward surface normal to guarantee zero z-fighting
       aimRig.targetRoot.position
@@ -3533,6 +3679,8 @@ export class WebXRSystem {
       aimRig.outerMat.opacity = state.swingHeld ? 0.45 : 0.92;
       aimRig.innerMat.opacity = state.swingHeld ? 0.48 : 0.95;
       aimRig.coreMat.opacity = state.swingHeld ? 0.55 : 0.98;
+      aimRig.haloUniforms.uColorA.value.copy(this._colHaloCyan);
+      aimRig.haloUniforms.uColorB.value.copy(this._colHaloGold);
       aimRig.haloUniforms.uTime.value = this.elapsedTime;
       aimRig.haloUniforms.uOpacity.value = state.swingHeld ? 0.32 : 0.78 + 0.22 * state.lockFlash;
     } else {
@@ -3540,13 +3688,22 @@ export class WebXRSystem {
     }
 
     // 3. Update Wrist Web-Shooter Dorsal Telemetry LED & Muzzle Aperture Glow
-    if (state.swingHeld) {
+    if (combatLock) {
+      this._tmpColor
+        .copy(this._colCombatCrimson)
+        .lerp(this._colCombatGold, 0.35 + 0.35 * Math.sin(this.elapsedTime * 9.0));
+      handRig.ledMaterial.color.copy(this._tmpColor);
+      handRig.ledMaterial.emissive.copy(this._tmpColor);
+      handRig.ledMaterial.emissiveIntensity = 3.0 + 1.2 * state.lockFlash;
+      handRig.muzzleGlowMaterial.color.copy(this._tmpColor);
+      handRig.muzzleGlowMaterial.opacity = 0.88 + 0.12 * state.lockFlash;
+    } else if (state.swingHeld) {
       handRig.ledMaterial.color.copy(this._colThwipWhite);
       handRig.ledMaterial.emissive.copy(this._colLockCyan);
       handRig.ledMaterial.emissiveIntensity = 3.4;
       handRig.muzzleGlowMaterial.color.copy(this._colThwipWhite);
       handRig.muzzleGlowMaterial.opacity = 0.95;
-    } else if (state.locked) {
+    } else if (buildingLock) {
       this._tmpColor
         .copy(this._colLockCyan)
         .lerp(this._colLockGold, 0.45 + 0.35 * Math.sin(this.elapsedTime * 7.0));
@@ -3589,7 +3746,13 @@ export class WebXRSystem {
     // 2. Smooth blend into iconic Spider-Man THWIP finger gesture:
     // Middle + Ring fingers snap down onto the palm web-shooter trigger switch;
     // Index + Pinky + Thumb extend cleanly forward!
-    const targetThwip = state.swingHeld ? 1.0 : state.locked ? 0.24 : 0.0;
+    const targetThwip = state.swingHeld
+      ? 1.0
+      : state.combatTargetActive
+        ? 0.42
+        : state.locked
+          ? 0.24
+          : 0.0;
     const thwipRate = targetThwip > state.thwipBlend ? 24.0 : 12.0;
     state.thwipBlend += (targetThwip - state.thwipBlend) * (1.0 - Math.exp(-dt * thwipRate));
     const t = state.thwipBlend;
@@ -3636,7 +3799,14 @@ export class WebXRSystem {
       if (aimRig.beamMesh.visible) {
         const state = isLeft ? this.leftState : this.rightState;
         aimRig.beamMesh.position.copy(out);
-        if (state.locked) {
+        if (state.combatTargetActive) {
+          this._tmpV1.subVectors(state.combatTargetPos, out);
+          const exactLen = Math.max(0.25, this._tmpV1.length());
+          this._tmpV1.divideScalar(exactLen);
+          this._tmpQ1.setFromUnitVectors(NEG_UNIT_Z, this._tmpV1);
+          aimRig.beamMesh.quaternion.copy(this._tmpQ1);
+          aimRig.beamMesh.scale.z = exactLen;
+        } else if (state.locked) {
           this._tmpV1.subVectors(state.anchorPos, out);
           const exactLen = Math.max(0.25, this._tmpV1.length());
           this._tmpV1.divideScalar(exactLen);

@@ -276,6 +276,14 @@ class SpringQuat {
 
 type HandGesture = 'relaxed' | 'thwip' | 'grip' | 'fist' | 'open-splay' | 'dive-blade';
 
+export type CombatPoseKind =
+  | 'punch-left'
+  | 'punch-right'
+  | 'kick'
+  | 'web-shot-left'
+  | 'web-shot-right'
+  | 'dodge';
+
 interface FingerJointState {
   bone: THREE.Object3D;
   restQuat: THREE.Quaternion;
@@ -511,6 +519,16 @@ export class ProceduralHeroAnimator {
   private wallVaultTwistSign = 0;
   private wallVaultTuckEnv = 0;
 
+  // Lightweight zero-allocation combat pose overlay
+  private combatPoseType: CombatPoseKind | null = null;
+  private combatPoseTimer = 0;
+  private combatPoseDuration = 0.26;
+  private readonly combatTargetWorld = new THREE.Vector3();
+  private combatHasTarget = false;
+  private combatProgress = 0;
+  private combatBlend = 0;
+  private combatDodgeDirSign = 1;
+
   private readonly leftHandBlend: HandBlendState = {
     thumbCurl: 0.25,
     thumbAdduct: 0.22,
@@ -599,12 +617,19 @@ export class ProceduralHeroAnimator {
   private readonly _vWingPt = new THREE.Vector3();
   private readonly _vWingNormal = new THREE.Vector3();
 
+  private readonly _vCombatTarget = new THREE.Vector3();
+  private readonly _vCombatPole = new THREE.Vector3();
+  private readonly _vCombatAimDir = new THREE.Vector3();
+  private readonly _vCombatShoulder = new THREE.Vector3();
+  private readonly _vCombatFwd = new THREE.Vector3();
+
   private readonly _q0 = new THREE.Quaternion();
   private readonly _q1 = new THREE.Quaternion();
   private readonly _q2 = new THREE.Quaternion();
   private readonly _qBodyTarget = new THREE.Quaternion();
   private readonly _qFacing = new THREE.Quaternion();
   private readonly _qFlip = new THREE.Quaternion();
+  private readonly _qCombatOverlay = new THREE.Quaternion();
   private readonly _qParentWorld = new THREE.Quaternion();
   private readonly _qParentInv = new THREE.Quaternion();
   private readonly _qDesiredWorld = new THREE.Quaternion();
@@ -737,10 +762,80 @@ export class ProceduralHeroAnimator {
     }
   }
 
+  public triggerCombatPose(
+    kind: 'punch-left' | 'punch-right' | 'kick' | 'web-shot-left' | 'web-shot-right' | 'dodge',
+    targetPos?: THREE.Vector3
+  ): void {
+    if (this.disposed) return;
+
+    // Absorb any active analytical 360° kick/dodge overlay into the body spring before switching
+    // so rapid combo chains or dodge-cancels transition cleanly with ZERO orientation pop!
+    if (
+      this.combatPoseTimer > 0 &&
+      (this.combatPoseType === 'kick' || this.combatPoseType === 'dodge')
+    ) {
+      this.bodyQuatSpring.value.copy(this.bodyPivot.quaternion).normalize();
+    }
+
+    this.combatPoseType = kind;
+    this.combatPoseDuration = kind === 'kick' ? 0.34 : kind === 'dodge' ? 0.38 : 0.26;
+    this.combatPoseTimer = this.combatPoseDuration;
+    this.combatProgress = 0;
+    this.combatBlend = 0;
+
+    if (
+      targetPos &&
+      Number.isFinite(targetPos.x) &&
+      Number.isFinite(targetPos.y) &&
+      Number.isFinite(targetPos.z)
+    ) {
+      this.combatTargetWorld.copy(targetPos);
+      this.combatHasTarget = true;
+    } else {
+      this.combatHasTarget = false;
+    }
+
+    if (kind === 'web-shot-left') {
+      this.leftHandBlend.thwipTimer = Math.max(this.leftHandBlend.thwipTimer, 0.28);
+    } else if (kind === 'web-shot-right') {
+      this.rightHandBlend.thwipTimer = Math.max(this.rightHandBlend.thwipTimer, 0.28);
+    } else if (kind === 'dodge') {
+      this.combatDodgeDirSign = -this.combatDodgeDirSign;
+    }
+  }
+
+  private updateCombatPoseClock(dt: number): void {
+    if (this.combatPoseTimer <= 0 || this.combatPoseType === null) {
+      this.combatPoseTimer = 0;
+      this.combatPoseType = null;
+      this.combatProgress = 0;
+      this.combatBlend = 0;
+      return;
+    }
+
+    this.combatPoseTimer = Math.max(0, this.combatPoseTimer - dt);
+    const dur = this.combatPoseDuration > 1e-4 ? this.combatPoseDuration : 0.26;
+    const u = clamp(1 - this.combatPoseTimer / dur, 0, 1);
+    this.combatProgress = u;
+
+    if (this.combatPoseTimer <= 0) {
+      this.combatPoseType = null;
+      this.combatBlend = 0;
+      return;
+    }
+
+    // Crisp athletic strike snap-in + smooth release back to locomotion/swinging (ZERO pop!)
+    const attackEnd = this.combatPoseType === 'dodge' ? 0.14 : 0.16;
+    const releaseStart =
+      this.combatPoseType === 'dodge' ? 0.68 : this.combatPoseType === 'kick' ? 0.60 : 0.56;
+    this.combatBlend = smoothstep(0.0, attackEnd, u) * (1.0 - smoothstep(releaseStart, 1.0, u));
+  }
+
   update(dt: number, time: number, state: HeroPhysicsState, world: SpatialWorldQuery): void {
     if (this.disposed) return;
 
     const clampedDt = clamp(dt, MIN_DT, MAX_DT);
+    this.updateCombatPoseClock(clampedDt);
 
     // 1. Place hero root at physics feet origin
     this.root.position.copy(state.position);
@@ -2389,11 +2484,97 @@ export class ProceduralHeroAnimator {
       }
     }
 
+    // Blend expressive procedural combat pose overlay on torso, spine & body orientation (ZERO pop!)
+    this._qCombatOverlay.identity();
+    let hasAnalyticalCombatSpin = false;
+    if (this.combatPoseType !== null && this.combatBlend > 1e-4) {
+      const cKind = this.combatPoseType;
+      const cw = this.combatBlend;
+      const cu = this.combatProgress;
+      const isFirstPerson = this.visibilityMode === 'first-person';
+
+      if (cKind === 'punch-left' || cKind === 'punch-right') {
+        const side = cKind === 'punch-right' ? 1 : -1;
+        this._e0.set(-0.14 * cw, side * 0.22 * cw, -side * 0.08 * cw, 'YXZ');
+        this._q0.setFromEuler(this._e0);
+        this._qBodyTarget.multiply(this._q0);
+
+        targetSpinePitch += 0.24 * cw;
+        targetSpineYaw += side * 0.62 * cw;
+        targetSpineRoll += side * 0.14 * cw;
+        if (state.state !== 'wall-running' && state.state !== 'wall-crawling') {
+          this._vHipsOffset.addScaledVector(this._vFwd, 0.11 * cw);
+          if (state.grounded) this._vHipsOffset.y -= 0.045 * cw;
+        }
+        bodyStiff = Math.max(bodyStiff, 270);
+        bodyDamp = Math.max(bodyDamp, 26);
+      } else if (cKind === 'web-shot-left' || cKind === 'web-shot-right') {
+        const side = cKind === 'web-shot-right' ? 1 : -1;
+        this._e0.set(-0.07 * cw, side * 0.15 * cw, -side * 0.05 * cw, 'YXZ');
+        this._q0.setFromEuler(this._e0);
+        this._qBodyTarget.multiply(this._q0);
+
+        targetSpinePitch += 0.12 * cw;
+        targetSpineYaw += side * 0.36 * cw;
+        targetSpineRoll += side * 0.08 * cw;
+        bodyStiff = Math.max(bodyStiff, 250);
+        bodyDamp = Math.max(bodyDamp, 25);
+      } else if (cKind === 'kick') {
+        // Athletic spinning / flying kick counterbalance lean & torso whip
+        this._e0.set(0.24 * cw, 0.18 * cw, 0.30 * cw, 'YXZ');
+        this._q0.setFromEuler(this._e0);
+        this._qBodyTarget.multiply(this._q0);
+
+        targetSpinePitch -= 0.20 * cw;
+        targetSpineYaw += 0.52 * cw;
+        targetSpineRoll -= 0.24 * cw;
+        if (state.state !== 'wall-running' && state.state !== 'wall-crawling') {
+          this._vHipsOffset.y += 0.13 * cw;
+          this._vHipsOffset.addScaledVector(this._vFwd, 0.14 * cw);
+        }
+        bodyStiff = Math.max(bodyStiff, 290);
+        bodyDamp = Math.max(bodyDamp, 27);
+
+        if (!isFirstPerson) {
+          const spinAngle = smoothstep(0.03, 0.88, cu) * Math.PI * 2;
+          this._qCombatOverlay.setFromAxisAngle(LOCAL_Y, spinAngle);
+          hasAnalyticalCombatSpin = true;
+        }
+      } else if (cKind === 'dodge') {
+        // Acrobatic Spider-Man dodge tuck-roll flip (3rd-person) / low evasive weave (1st-person)
+        // C1-smooth envelope (zero slope at u=0 and u=1) eliminates any residual angle pop on exit!
+        const tuckEnv = smoothstep(0.0, 0.22, cu) * (1.0 - smoothstep(0.70, 1.0, cu));
+        const dSign = this.combatDodgeDirSign;
+        if (state.state !== 'wall-running' && state.state !== 'wall-crawling') {
+          this._vHipsOffset.y -= (state.grounded ? 0.42 : 0.16) * tuckEnv;
+        }
+        targetSpinePitch += 0.86 * tuckEnv;
+        targetSpineYaw -= 0.28 * dSign * tuckEnv;
+        targetSpineRoll += 0.22 * dSign * tuckEnv;
+        bodyStiff = Math.max(bodyStiff, 280);
+        bodyDamp = Math.max(bodyDamp, 26);
+
+        if (!isFirstPerson) {
+          const flipAngle = smoothstep(0.04, 0.90, cu) * Math.PI * 2;
+          this._e0.set(-flipAngle, 0.22 * dSign * tuckEnv, -0.44 * dSign * tuckEnv, 'YXZ');
+          this._qCombatOverlay.setFromEuler(this._e0);
+          hasAnalyticalCombatSpin = true;
+        } else {
+          this._e0.set(-0.20 * tuckEnv, 0.12 * dSign * tuckEnv, -0.26 * dSign * tuckEnv, 'YXZ');
+          this._q0.setFromEuler(this._e0);
+          this._qBodyTarget.multiply(this._q0);
+        }
+      }
+    }
+
     // Integrate whole-body quaternion & hips offset springs
     this.bodyQuatSpring.update(this._qBodyTarget, bodyStiff, bodyDamp, dt);
     this.hipsOffsetSpring.update(this._vHipsOffset, hipsStiff, hipsDamp, dt);
 
     this.bodyPivot.quaternion.copy(this.bodyQuatSpring.value);
+    if (hasAnalyticalCombatSpin) {
+      this.bodyPivot.quaternion.multiply(this._qCombatOverlay);
+    }
     this.bodyPivot.position.set(
       this.hipsOffsetSpring.value.x,
       HERO_HIPS_HEIGHT + this.hipsOffsetSpring.value.y,
@@ -2401,9 +2582,11 @@ export class ProceduralHeroAnimator {
     );
 
     // Apply organic spine curve across Spine -> Spine1 -> Spine2 (and subtle counter-pelvis on Hips)
-    const spPitch = this.spinePitchSpring.update(targetSpinePitch, 150, 20, dt);
-    const spYaw = this.spineYawSpring.update(targetSpineYaw, 150, 20, dt);
-    const spRoll = this.spineRollSpring.update(targetSpineRoll, 150, 20, dt);
+    const spineStiff = this.combatBlend > 0.01 ? 260 : 150;
+    const spineDamp = this.combatBlend > 0.01 ? 25 : 20;
+    const spPitch = this.spinePitchSpring.update(targetSpinePitch, spineStiff, spineDamp, dt);
+    const spYaw = this.spineYawSpring.update(targetSpineYaw, spineStiff, spineDamp, dt);
+    const spRoll = this.spineRollSpring.update(targetSpineRoll, spineStiff, spineDamp, dt);
 
     // Remember GLB spine axes: +rotX = flex forward, +rotY = yaw toward hero-left, +rotZ = tilt toward hero-right
     rig.hips.position.copy(rig.hipsRestPos);
@@ -2825,12 +3008,181 @@ export class ProceduralHeroAnimator {
       this._vRHandPole.transformDirection(this.bodyPivot.matrixWorld);
     }
 
+    // Expressive combat arm & hand IK overrides (blended seamlessly in world space — ZERO pop!)
+    const hasCombatArm = this.combatPoseType !== null && this.combatBlend > 1e-4;
+    if (hasCombatArm) {
+      const cKind = this.combatPoseType;
+      const cw = this.combatBlend;
+      const cu = this.combatProgress;
+      this._vCombatFwd.copy(LOCAL_FWD).transformDirection(this.bodyPivot.matrixWorld);
+
+      if (cKind === 'punch-left' || cKind === 'punch-right') {
+        const isRight = cKind === 'punch-right';
+        const side = isRight ? 1 : -1;
+        const strikeArmRig = isRight ? rig.rightArm : rig.leftArm;
+        const strikeHasWeb = isRight ? state.rightWeb.active : state.leftWeb.active;
+        const guardHasWeb = isRight ? state.leftWeb.active : state.rightWeb.active;
+
+        // Crisp forward punch extension (aims straight toward combatTargetWorld when in front!)
+        if (!strikeHasWeb) {
+          let aimed = false;
+          if (this.combatHasTarget) {
+            this._vCombatShoulder.setFromMatrixPosition(strikeArmRig.arm.matrixWorld);
+            this._vCombatAimDir.subVectors(this.combatTargetWorld, this._vCombatShoulder);
+            const aimLenSq = this._vCombatAimDir.lengthSq();
+            if (aimLenSq > 0.01) {
+              this._vCombatAimDir.divideScalar(Math.sqrt(aimLenSq));
+              if (this._vCombatAimDir.dot(this._vCombatFwd) > 0.05) {
+                const maxReach = (strikeArmRig.upperLen + strikeArmRig.lowerLen) * 0.97;
+                this._vCombatTarget
+                  .copy(this._vCombatShoulder)
+                  .addScaledVector(this._vCombatAimDir, maxReach);
+                aimed = true;
+              }
+            }
+          }
+          if (!aimed) {
+            this._vCombatTarget
+              .set(side * 0.06, 0.44, -0.74)
+              .applyMatrix4(this.bodyPivot.matrixWorld);
+          }
+          this._vCombatPole
+            .set(side * 0.58, -0.22, 0.78)
+            .transformDirection(this.bodyPivot.matrixWorld);
+
+          if (isRight) {
+            this._vRHandTarget.lerp(this._vCombatTarget, cw);
+            this._vRHandPole.lerp(this._vCombatPole, cw);
+            rightGesture = 'fist';
+            rightForearmTwist = lerp(rightForearmTwist, -0.68, cw);
+            rightWristCock = lerp(rightWristCock, -0.06, cw);
+          } else {
+            this._vLHandTarget.lerp(this._vCombatTarget, cw);
+            this._vLHandPole.lerp(this._vCombatPole, cw);
+            leftGesture = 'fist';
+            leftForearmTwist = lerp(leftForearmTwist, 0.68, cw);
+            leftWristCock = lerp(leftWristCock, -0.06, cw);
+          }
+        }
+
+        // Opposite guard hand pulled tight near chin/ribs
+        if (!guardHasWeb) {
+          this._vCombatTarget
+            .set(-side * 0.24, 0.34, -0.22)
+            .applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole
+            .set(-side * 0.52, -0.58, 0.62)
+            .transformDirection(this.bodyPivot.matrixWorld);
+
+          if (isRight) {
+            this._vLHandTarget.lerp(this._vCombatTarget, cw);
+            this._vLHandPole.lerp(this._vCombatPole, cw);
+            leftGesture = 'fist';
+          } else {
+            this._vRHandTarget.lerp(this._vCombatTarget, cw);
+            this._vRHandPole.lerp(this._vCombatPole, cw);
+            rightGesture = 'fist';
+          }
+        }
+      } else if (cKind === 'web-shot-left' || cKind === 'web-shot-right') {
+        const isRight = cKind === 'web-shot-right';
+        const side = isRight ? 1 : -1;
+        const shotArmRig = isRight ? rig.rightArm : rig.leftArm;
+        const offHasWeb = isRight ? state.leftWeb.active : state.rightWeb.active;
+        const recoil = Math.sin(clamp((cu - 0.14) / 0.28, 0, 1) * Math.PI) * 0.09;
+
+        // Snappy wrist web-shot aim (iconic THWIP!)
+        let aimed = false;
+        if (this.combatHasTarget) {
+          this._vCombatShoulder.setFromMatrixPosition(shotArmRig.arm.matrixWorld);
+          this._vCombatAimDir.subVectors(this.combatTargetWorld, this._vCombatShoulder);
+          const aimLenSq = this._vCombatAimDir.lengthSq();
+          if (aimLenSq > 0.01) {
+            this._vCombatAimDir.divideScalar(Math.sqrt(aimLenSq));
+            if (this._vCombatAimDir.dot(this._vCombatFwd) > 0.0) {
+              const reach = (shotArmRig.upperLen + shotArmRig.lowerLen) * (0.95 - recoil);
+              this._vCombatTarget
+                .copy(this._vCombatShoulder)
+                .addScaledVector(this._vCombatAimDir, reach);
+              aimed = true;
+            }
+          }
+        }
+        if (!aimed) {
+          this._vCombatTarget
+            .set(side * 0.16, 0.44 + recoil * 0.35, -0.70 + recoil)
+            .applyMatrix4(this.bodyPivot.matrixWorld);
+        }
+        this._vCombatPole
+          .set(side * 0.46, -0.44, 0.76)
+          .transformDirection(this.bodyPivot.matrixWorld);
+
+        if (isRight) {
+          this._vRHandTarget.lerp(this._vCombatTarget, cw);
+          this._vRHandPole.lerp(this._vCombatPole, cw);
+          rightGesture = 'thwip';
+          rightWristCock = lerp(rightWristCock, 0.84, cw);
+          rightForearmTwist = lerp(rightForearmTwist, 0.55, cw);
+        } else {
+          this._vLHandTarget.lerp(this._vCombatTarget, cw);
+          this._vLHandPole.lerp(this._vCombatPole, cw);
+          leftGesture = 'thwip';
+          leftWristCock = lerp(leftWristCock, 0.84, cw);
+          leftForearmTwist = lerp(leftForearmTwist, -0.55, cw);
+        }
+
+        if (!offHasWeb) {
+          this._vCombatTarget
+            .set(-side * 0.38, 0.20, 0.06)
+            .applyMatrix4(this.bodyPivot.matrixWorld);
+          if (isRight) {
+            this._vLHandTarget.lerp(this._vCombatTarget, cw * 0.55);
+          } else {
+            this._vRHandTarget.lerp(this._vCombatTarget, cw * 0.55);
+          }
+        }
+      } else if (cKind === 'kick') {
+        // Athletic martial-arts counterbalance arms during spinning/flying kick
+        if (!state.leftWeb.active) {
+          this._vCombatTarget.set(-0.32, 0.22, -0.34).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole.set(-0.62, -0.40, 0.68).transformDirection(this.bodyPivot.matrixWorld);
+          this._vLHandTarget.lerp(this._vCombatTarget, cw);
+          this._vLHandPole.lerp(this._vCombatPole, cw);
+          leftGesture = 'fist';
+        }
+        if (!state.rightWeb.active) {
+          this._vCombatTarget.set(0.54, 0.26, 0.26).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole.set(0.74, -0.20, 0.64).transformDirection(this.bodyPivot.matrixWorld);
+          this._vRHandTarget.lerp(this._vCombatTarget, cw);
+          this._vRHandPole.lerp(this._vCombatPole, cw);
+          rightGesture = 'open-splay';
+        }
+      } else if (cKind === 'dodge') {
+        // Compact acrobatic dodge tuck-roll arms
+        const tuckEnv = smoothstep(0.0, 0.22, cu) * (1.0 - smoothstep(0.70, 1.0, cu));
+        if (!state.leftWeb.active) {
+          this._vCombatTarget.set(-0.20, 0.16, -0.34).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole.set(-0.64, -0.45, 0.62).transformDirection(this.bodyPivot.matrixWorld);
+          this._vLHandTarget.lerp(this._vCombatTarget, tuckEnv);
+          this._vLHandPole.lerp(this._vCombatPole, tuckEnv);
+          leftGesture = tuckEnv > 0.35 ? 'fist' : 'open-splay';
+        }
+        if (!state.rightWeb.active) {
+          this._vCombatTarget.set(0.20, 0.16, -0.34).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole.set(0.64, -0.45, 0.62).transformDirection(this.bodyPivot.matrixWorld);
+          this._vRHandTarget.lerp(this._vCombatTarget, tuckEnv);
+          this._vRHandPole.lerp(this._vCombatPole, tuckEnv);
+          rightGesture = tuckEnv > 0.35 ? 'fist' : 'open-splay';
+        }
+      }
+    }
+
     // Convert targets to root-relative space for spring smoothing (so high-speed flight causes ZERO spring lag behind hero!)
     this._vLHandTarget.sub(this.root.position);
     this._vRHandTarget.sub(this.root.position);
 
-    const armStiff = state.leftWeb.active || state.rightWeb.active ? 320 : 210;
-    const armDamp = state.leftWeb.active || state.rightWeb.active ? 30 : 25;
+    const armStiff = hasCombatArm ? 420 : state.leftWeb.active || state.rightWeb.active ? 320 : 210;
+    const armDamp = hasCombatArm ? 33 : state.leftWeb.active || state.rightWeb.active ? 30 : 25;
 
     this.leftHandTargetSpring.update(this._vLHandTarget, armStiff, armDamp, dt);
     this.rightHandTargetSpring.update(this._vRHandTarget, armStiff, armDamp, dt);
@@ -3390,12 +3742,91 @@ export class ProceduralHeroAnimator {
     this._vLKneePole.transformDirection(this.bodyPivot.matrixWorld);
     this._vRKneePole.transformDirection(this.bodyPivot.matrixWorld);
 
+    // Expressive combat leg & foot IK overrides (flying kick extension, acrobatic dodge tuck-roll)
+    let hasCombatLeg = false;
+    if (this.combatPoseType !== null && this.combatBlend > 1e-4) {
+      const cKind = this.combatPoseType;
+      const cw = this.combatBlend;
+      const cu = this.combatProgress;
+
+      if (cKind === 'kick') {
+        hasCombatLeg = true;
+        // Right leg: explosive athletic flying kick extension!
+        this._vCombatTarget.set(0.06, 0.12, -0.84).applyMatrix4(this.bodyPivot.matrixWorld);
+        if (this.combatHasTarget) {
+          this._vCombatFwd.copy(LOCAL_FWD).transformDirection(this.bodyPivot.matrixWorld);
+          this._vCombatShoulder.setFromMatrixPosition(rig.rightLeg.upLeg.matrixWorld);
+          this._vCombatAimDir.subVectors(this.combatTargetWorld, this._vCombatShoulder);
+          const aimLenSq = this._vCombatAimDir.lengthSq();
+          if (aimLenSq > 0.04) {
+            this._vCombatAimDir.divideScalar(Math.sqrt(aimLenSq));
+            const fwdAlign = this._vCombatAimDir.dot(this._vCombatFwd);
+            if (fwdAlign > 0.55) {
+              const aimWeight = smoothstep(0.55, 0.90, fwdAlign) * 0.45;
+              const kickReach = (rig.rightLeg.upperLen + rig.rightLeg.lowerLen) * 0.96;
+              this._vCombatPole
+                .copy(this._vCombatShoulder)
+                .addScaledVector(this._vCombatAimDir, kickReach);
+              this._vCombatTarget.lerp(this._vCombatPole, aimWeight);
+            }
+          }
+        }
+        this._vCombatPole.set(0.36, 0.48, -0.80).transformDirection(this.bodyPivot.matrixWorld);
+        this._vRFootTarget.lerp(this._vCombatTarget, cw);
+        this._vRKneePole.lerp(this._vCombatPole, cw);
+        if (cw > 0.2) alignRightToSurface = false;
+        rightFootPoint = lerp(rightFootPoint, 0.72, cw);
+
+        // Left leg: tucked beneath hips in air or agile pivot coil on ground
+        if (!state.grounded) {
+          this._vCombatTarget.set(-0.18, -0.44, 0.16).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole.set(-0.34, 0.18, -0.92).transformDirection(this.bodyPivot.matrixWorld);
+          this._vLFootTarget.lerp(this._vCombatTarget, cw);
+          this._vLKneePole.lerp(this._vCombatPole, cw);
+          if (cw > 0.2) alignLeftToSurface = false;
+          leftFootPoint = lerp(leftFootPoint, 0.56, cw);
+        } else {
+          this._vCombatTarget.set(-0.18, -0.76, 0.10).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vLFootTarget.lerp(this._vCombatTarget, cw * 0.45);
+        }
+      } else if (cKind === 'dodge') {
+        hasCombatLeg = true;
+        const tuckEnv = smoothstep(0.0, 0.22, cu) * (1.0 - smoothstep(0.70, 1.0, cu));
+        if (this.visibilityMode !== 'first-person' || !state.grounded) {
+          this._vCombatTarget.set(-0.16, -0.34, 0.22).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole.set(-0.30, 0.26, -0.90).transformDirection(this.bodyPivot.matrixWorld);
+          this._vLFootTarget.lerp(this._vCombatTarget, tuckEnv);
+          this._vLKneePole.lerp(this._vCombatPole, tuckEnv);
+
+          this._vCombatTarget.set(0.16, -0.34, 0.22).applyMatrix4(this.bodyPivot.matrixWorld);
+          this._vCombatPole.set(0.30, 0.26, -0.90).transformDirection(this.bodyPivot.matrixWorld);
+          this._vRFootTarget.lerp(this._vCombatTarget, tuckEnv);
+          this._vRKneePole.lerp(this._vCombatPole, tuckEnv);
+
+          if (tuckEnv > 0.22) {
+            alignLeftToSurface = false;
+            alignRightToSurface = false;
+          }
+          leftFootPoint = lerp(leftFootPoint, 0.55, tuckEnv);
+          rightFootPoint = lerp(rightFootPoint, 0.55, tuckEnv);
+        }
+      } else if (!state.grounded && (cKind === 'punch-left' || cKind === 'punch-right')) {
+        // Dynamic airborne combat knee tuck during mid-air strikes
+        this._vCombatTarget.set(-0.18, -0.52, -0.22).applyMatrix4(this.bodyPivot.matrixWorld);
+        this._vLFootTarget.lerp(this._vCombatTarget, cw * 0.65);
+        this._vCombatTarget.set(0.18, -0.68, 0.20).applyMatrix4(this.bodyPivot.matrixWorld);
+        this._vRFootTarget.lerp(this._vCombatTarget, cw * 0.65);
+      }
+    }
+
     // Smooth targets in root-relative space (zero high-speed lag!)
     this._vLFootTarget.sub(this.root.position);
     this._vRFootTarget.sub(this.root.position);
 
-    const legStiff = state.grounded || state.state === 'wall-running' ? 360 : 210;
-    const legDamp = state.grounded || state.state === 'wall-running' ? 34 : 24;
+    const legStiff =
+      hasCombatLeg || state.grounded || state.state === 'wall-running' ? 360 : 210;
+    const legDamp =
+      hasCombatLeg || state.grounded || state.state === 'wall-running' ? 34 : 24;
 
     this.leftFootTargetSpring.update(this._vLFootTarget, legStiff, legDamp, dt);
     this.rightFootTargetSpring.update(this._vRFootTarget, legStiff, legDamp, dt);
@@ -3691,6 +4122,20 @@ export class ProceduralHeroAnimator {
       this._vLookDir.normalize();
     }
 
+    // Lock focused combat gaze toward target during active strike / web-shot
+    if (
+      this.combatPoseType !== null &&
+      this.combatPoseType !== 'dodge' &&
+      this.combatHasTarget &&
+      this.combatBlend > 0.04
+    ) {
+      this._vCombatAimDir.subVectors(this.combatTargetWorld, headWorldPos);
+      if (this._vCombatAimDir.lengthSq() > 0.04) {
+        this._vCombatAimDir.normalize();
+        this._vLookDir.lerp(this._vCombatAimDir, this.combatBlend * 0.78).normalize();
+      }
+    }
+
     // 2. Transform desired gaze into Spine2 local space (where GLB +Z = face forward, +Y = up, +X = hero left)
     rig.spine2.getWorldQuaternion(this._qParentWorld);
     this._qParentInv.copy(this._qParentWorld).invert();
@@ -3760,6 +4205,16 @@ export class ProceduralHeroAnimator {
     } else {
       // Subtle living micro-expression pulse while idle
       baseSquint = 0.04 + 0.03 * Math.sin(time * 1.3);
+    }
+
+    // Fierce focused shuttered eye lens squint during active combat strikes & web-shots
+    if (this.combatPoseType !== null && this.combatBlend > 0.01) {
+      baseSquint = Math.max(baseSquint, 0.42 * this.combatBlend);
+      if (this.combatPoseType === 'web-shot-left') {
+        asymSquint -= 0.16 * this.combatBlend;
+      } else if (this.combatPoseType === 'web-shot-right') {
+        asymSquint += 0.16 * this.combatBlend;
+      }
     }
 
     const lSq = this.leftEyeSquintSpring.update(clamp(baseSquint + asymSquint * 0.5, -0.18, 0.85), 240, 26, dt);

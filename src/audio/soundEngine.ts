@@ -22,6 +22,34 @@ const FOOTSTEP_MIN_GAP_S = 0.055;
 const LANDING_MIN_GAP_S = 0.09;
 const WEB_SHOOT_MIN_GAP_S = 0.04;
 const DIVE_PULLOUT_COOLDOWN_S = 0.85;
+const PUNCH_IMPACT_MIN_GAP_S = 0.022;
+const WEB_SHOT_IMPACT_MIN_GAP_S = 0.028;
+const WEB_COCOON_MIN_GAP_S = 0.06;
+const SPIDER_SENSE_COOLDOWN_S = 0.58;
+const PERFECT_DODGE_MIN_GAP_S = 0.11;
+const ENEMY_BLASTER_MIN_GAP_S = 0.03;
+const ENCOUNTER_CLEARED_MIN_GAP_S = 0.6;
+
+const SPIDER_SENSE_PARTIALS: readonly (readonly [number, number])[] = [
+  [987.77, 0.058],  // B5 warm anchor
+  [1318.51, 0.054], // E6 crystalline shimmer
+  [1326.8, 0.036],  // +8.3 Hz detuned twin -> neural tingle pulse
+];
+
+const PERFECT_DODGE_PINGS: readonly (readonly [number, number, number, number])[] = [
+  [1318.51, 0.014, 0.31, 0.095], // E6 primary ping
+  [1975.53, 0.034, 0.33, 0.066], // B6 luminous fifth
+  [2637.02, 0.042, 0.18, 0.024], // E7 brief crystalline sparkle
+];
+
+const ENCOUNTER_CLEARED_VOICES: readonly (readonly [number, OscillatorType, number, number, number])[] = [
+  [329.63, 'triangle', 0.0, 1.48, 0.082],   // E4 warm root
+  [493.88, 'sine', 0.055, 1.42, 0.074],     // B4 heroic fifth
+  [659.25, 'sine', 0.11, 1.38, 0.068],      // E5 bell core
+  [830.61, 'sine', 0.175, 1.35, 0.058],     // G#5 luminous major third
+  [987.77, 'sine', 0.24, 1.28, 0.046],      // B5 shimmering crown
+  [1318.51, 'sine', 0.26, 0.85, 0.022],     // E6 delicate bell overtone
+];
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -266,6 +294,13 @@ export class SoundEngine {
   private lastFootstepTime: number = -10;
   private lastLandingTime: number = -10;
   private lastWebShootTime: number = -10;
+  private lastPunchImpactTime: number = -10;
+  private lastWebShotImpactTime: number = -10;
+  private lastWebCocoonTime: number = -10;
+  private lastSpiderSenseTime: number = -10;
+  private lastPerfectDodgeTime: number = -10;
+  private lastEnemyBlasterTime: number = -10;
+  private lastEncounterClearedTime: number = -10;
 
   constructor() {
     this.muted = false;
@@ -1180,6 +1215,809 @@ export class SoundEngine {
       rumbleLp.disconnect();
       rumbleGain.disconnect();
       voiceOut.disconnect();
+    };
+  }
+
+  /**
+   * Visceral melee strike impact: punchy low-mid body thud (145 Hz -> 42 Hz),
+   * crisp kinetic leather/armor crack, and subtle high harmonic ring on heavy
+   * or combo-finisher hits. Pitch escalates subtly with `comboStep` (0, 1, 2).
+   */
+  playPunchImpact(heavy: boolean, comboStep = 0): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuf || !this.pinkNoiseBufL) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastPunchImpactTime < PUNCH_IMPACT_MIN_GAP_S) return;
+    this.lastPunchImpactTime = now;
+
+    const step = clamp(Math.floor(Number.isFinite(comboStep) ? comboStep : 0), 0, 3);
+    const stepPitch = 1.0 + step * 0.075;
+    const jitter = 0.96 + Math.random() * 0.08;
+    const isFinisher = heavy || step >= 2;
+
+    this.stepParity = -this.stepParity;
+    const pan = heavy ? 0 : this.stepParity * 0.14;
+    const voiceOut = createStereoOutput(ctx, pan, this.sfxBus).input;
+
+    let activeLayers = 3 + (isFinisher ? 1 : 0) + (heavy ? 2 : 0);
+    const finishVoice = (): void => {
+      activeLayers--;
+      if (activeLayers <= 0) {
+        voiceOut.disconnect();
+      }
+    };
+
+    // Layer 1A: Punchy low-mid body thud core (145 Hz -> 42 Hz sine drop)
+    const thudDur = heavy ? 0.16 : 0.105;
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime((heavy ? 150 : 145) * stepPitch * jitter, now);
+    thudOsc.frequency.exponentialRampToValueAtTime((heavy ? 38 : 42) * jitter, now + thudDur);
+
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.0001, now);
+    thudGain.gain.linearRampToValueAtTime(heavy ? 0.44 : 0.30, now + 0.004);
+    thudGain.gain.exponentialRampToValueAtTime(0.0008, now + thudDur);
+    thudGain.gain.linearRampToValueAtTime(0, now + thudDur + 0.012);
+
+    thudOsc.connect(thudGain);
+    thudGain.connect(voiceOut);
+    thudOsc.start(now);
+    thudOsc.stop(now + thudDur + 0.016);
+    thudOsc.onended = () => {
+      thudGain.disconnect();
+      finishVoice();
+    };
+
+    // Layer 1B: Low-mid triangle chest-impact punch harmonic (warm meaty transient)
+    const meatDur = heavy ? 0.115 : 0.078;
+    const meatOsc = ctx.createOscillator();
+    meatOsc.type = 'triangle';
+    meatOsc.frequency.setValueAtTime(145 * stepPitch * jitter, now);
+    meatOsc.frequency.exponentialRampToValueAtTime(44 * jitter, now + meatDur);
+
+    const meatLp = ctx.createBiquadFilter();
+    meatLp.type = 'lowpass';
+    meatLp.frequency.setValueAtTime((heavy ? 540 : 440) * stepPitch, now);
+    meatLp.frequency.exponentialRampToValueAtTime(140, now + meatDur);
+
+    const meatGain = ctx.createGain();
+    meatGain.gain.setValueAtTime(0.0001, now);
+    meatGain.gain.linearRampToValueAtTime(heavy ? 0.24 : 0.15, now + 0.003);
+    meatGain.gain.exponentialRampToValueAtTime(0.0008, now + meatDur);
+    meatGain.gain.linearRampToValueAtTime(0, now + meatDur + 0.01);
+
+    meatOsc.connect(meatLp);
+    meatLp.connect(meatGain);
+    meatGain.connect(voiceOut);
+    meatOsc.start(now);
+    meatOsc.stop(now + meatDur + 0.014);
+    meatOsc.onended = () => {
+      meatLp.disconnect();
+      meatGain.disconnect();
+      finishVoice();
+    };
+
+    // Layer 2: Crisp kinetic leather/armor crack (bandpass white noise burst)
+    const crackDur = heavy ? 0.092 : 0.058;
+    const crackSrc = ctx.createBufferSource();
+    crackSrc.buffer = this.whiteNoiseBuf;
+
+    const crackBp = ctx.createBiquadFilter();
+    crackBp.type = 'bandpass';
+    crackBp.Q.value = heavy ? 1.75 : 2.2;
+    crackBp.frequency.setValueAtTime((heavy ? 2650 : 2250) * stepPitch * jitter, now);
+    crackBp.frequency.exponentialRampToValueAtTime((heavy ? 760 : 980) * jitter, now + crackDur);
+
+    const crackGain = ctx.createGain();
+    crackGain.gain.setValueAtTime(0.0001, now);
+    crackGain.gain.linearRampToValueAtTime(heavy ? 0.42 : 0.29, now + 0.0025);
+    crackGain.gain.exponentialRampToValueAtTime(0.0008, now + crackDur);
+    crackGain.gain.linearRampToValueAtTime(0, now + crackDur + 0.01);
+
+    crackSrc.connect(crackBp);
+    crackBp.connect(crackGain);
+    crackGain.connect(voiceOut);
+    const crackOffset = Math.random() * Math.max(0.01, this.whiteNoiseBuf.duration - crackDur - 0.04);
+    crackSrc.start(now, crackOffset, crackDur + 0.014);
+    crackSrc.onended = () => {
+      crackBp.disconnect();
+      crackGain.disconnect();
+      finishVoice();
+    };
+
+    // Layer 3: Subtle high harmonic kinetic ring on heavy or finisher strikes
+    if (isFinisher) {
+      const ringDur = heavy ? 0.27 : 0.16;
+      const ringOsc = ctx.createOscillator();
+      ringOsc.type = 'sine';
+      const ringBase = (heavy ? 1318.51 : 1174.66) * (0.985 + Math.random() * 0.03);
+      ringOsc.frequency.setValueAtTime(ringBase, now);
+      ringOsc.frequency.exponentialRampToValueAtTime(ringBase * 0.965, now + ringDur);
+
+      const ringGain = ctx.createGain();
+      ringGain.gain.setValueAtTime(0.0001, now);
+      ringGain.gain.linearRampToValueAtTime(heavy ? 0.095 : 0.048, now + 0.006);
+      ringGain.gain.exponentialRampToValueAtTime(0.0006, now + ringDur);
+      ringGain.gain.linearRampToValueAtTime(0, now + ringDur + 0.015);
+
+      ringOsc.connect(ringGain);
+      ringGain.connect(voiceOut);
+      ringOsc.start(now);
+      ringOsc.stop(now + ringDur + 0.02);
+      ringOsc.onended = () => {
+        ringGain.disconnect();
+        finishVoice();
+      };
+    }
+
+    // Layer 4: Heavy hit upper bell overtone + air concussion punch
+    if (heavy) {
+      const overtoneDur = 0.21;
+      const overtoneOsc = ctx.createOscillator();
+      overtoneOsc.type = 'sine';
+      overtoneOsc.frequency.setValueAtTime(1975.53 * (0.99 + Math.random() * 0.02), now + 0.004);
+      overtoneOsc.frequency.exponentialRampToValueAtTime(1910, now + overtoneDur);
+
+      const overtoneGain = ctx.createGain();
+      overtoneGain.gain.setValueAtTime(0.0001, now + 0.004);
+      overtoneGain.gain.linearRampToValueAtTime(0.044, now + 0.012);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.0005, now + overtoneDur);
+      overtoneGain.gain.linearRampToValueAtTime(0, now + overtoneDur + 0.014);
+
+      overtoneOsc.connect(overtoneGain);
+      overtoneGain.connect(voiceOut);
+      overtoneOsc.start(now + 0.004);
+      overtoneOsc.stop(now + overtoneDur + 0.018);
+      overtoneOsc.onended = () => {
+        overtoneGain.disconnect();
+        finishVoice();
+      };
+
+      const airDur = 0.165;
+      const airSrc = ctx.createBufferSource();
+      airSrc.buffer = this.pinkNoiseBufL;
+
+      const airBp = ctx.createBiquadFilter();
+      airBp.type = 'bandpass';
+      airBp.Q.value = 1.3;
+      airBp.frequency.setValueAtTime(620 * jitter, now);
+      airBp.frequency.exponentialRampToValueAtTime(185, now + airDur);
+
+      const airGain = ctx.createGain();
+      airGain.gain.setValueAtTime(0.0001, now);
+      airGain.gain.linearRampToValueAtTime(0.24, now + 0.008);
+      airGain.gain.exponentialRampToValueAtTime(0.0008, now + airDur);
+      airGain.gain.linearRampToValueAtTime(0, now + airDur + 0.015);
+
+      airSrc.connect(airBp);
+      airBp.connect(airGain);
+      airGain.connect(voiceOut);
+      const airOffset = Math.random() * Math.max(0.01, this.pinkNoiseBufL.duration - airDur - 0.04);
+      airSrc.start(now, airOffset, airDur + 0.02);
+      airSrc.onended = () => {
+        airBp.disconnect();
+        airGain.disconnect();
+        finishVoice();
+      };
+    }
+  }
+
+  /**
+   * Snappy pressurized THWIP! web-glob impact splat + tight silk tension zip.
+   */
+  playWebShotImpact(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuf) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastWebShotImpactTime < WEB_SHOT_IMPACT_MIN_GAP_S) return;
+    this.lastWebShotImpactTime = now;
+
+    const jitter = 0.95 + Math.random() * 0.10;
+
+    // Layer 1: Pressurized adhesive web splat burst
+    const splatDur = 0.082;
+    const splatSrc = ctx.createBufferSource();
+    splatSrc.buffer = this.whiteNoiseBuf;
+
+    const splatBp = ctx.createBiquadFilter();
+    splatBp.type = 'bandpass';
+    splatBp.Q.value = 2.6;
+    splatBp.frequency.setValueAtTime(780 * jitter, now);
+    splatBp.frequency.exponentialRampToValueAtTime(2850 * jitter, now + 0.018);
+    splatBp.frequency.exponentialRampToValueAtTime(1120 * jitter, now + splatDur);
+
+    const splatGain = ctx.createGain();
+    splatGain.gain.setValueAtTime(0.0001, now);
+    splatGain.gain.linearRampToValueAtTime(0.36, now + 0.003);
+    splatGain.gain.exponentialRampToValueAtTime(0.0008, now + splatDur);
+    splatGain.gain.linearRampToValueAtTime(0, now + splatDur + 0.008);
+
+    splatSrc.connect(splatBp);
+    splatBp.connect(splatGain);
+    splatGain.connect(this.sfxBus);
+    const splatOffset = Math.random() * Math.max(0.01, this.whiteNoiseBuf.duration - splatDur - 0.04);
+    splatSrc.start(now, splatOffset, splatDur + 0.012);
+    splatSrc.onended = () => {
+      splatBp.disconnect();
+      splatGain.disconnect();
+    };
+
+    // Layer 2: Viscous sticky fluid-silk slap thump
+    const wetOsc = ctx.createOscillator();
+    wetOsc.type = 'sine';
+    wetOsc.frequency.setValueAtTime(310 * jitter, now);
+    wetOsc.frequency.exponentialRampToValueAtTime(92 * jitter, now + 0.056);
+
+    const wetGain = ctx.createGain();
+    wetGain.gain.setValueAtTime(0.0001, now);
+    wetGain.gain.linearRampToValueAtTime(0.22, now + 0.003);
+    wetGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.058);
+    wetGain.gain.linearRampToValueAtTime(0, now + 0.064);
+
+    wetOsc.connect(wetGain);
+    wetGain.connect(this.sfxBus);
+    wetOsc.start(now);
+    wetOsc.stop(now + 0.068);
+    wetOsc.onended = () => {
+      wetGain.disconnect();
+    };
+
+    // Layer 3: Tight silk tension zip harmonic
+    const zipOsc = ctx.createOscillator();
+    zipOsc.type = 'triangle';
+    zipOsc.frequency.setValueAtTime(540 * jitter, now + 0.008);
+    zipOsc.frequency.exponentialRampToValueAtTime(1920 * jitter, now + 0.052);
+    zipOsc.frequency.exponentialRampToValueAtTime(1240 * jitter, now + 0.102);
+
+    const zipGain = ctx.createGain();
+    zipGain.gain.setValueAtTime(0.0001, now + 0.008);
+    zipGain.gain.linearRampToValueAtTime(0.135, now + 0.016);
+    zipGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.104);
+    zipGain.gain.linearRampToValueAtTime(0, now + 0.112);
+
+    zipOsc.connect(zipGain);
+    zipGain.connect(this.sfxBus);
+    zipOsc.start(now + 0.008);
+    zipOsc.stop(now + 0.116);
+    zipOsc.onended = () => {
+      zipGain.disconnect();
+    };
+
+    // Layer 4: High-frequency fibrous silk hiss snap
+    const silkDur = 0.075;
+    const silkSrc = ctx.createBufferSource();
+    silkSrc.buffer = this.whiteNoiseBuf;
+
+    const silkBp = ctx.createBiquadFilter();
+    silkBp.type = 'bandpass';
+    silkBp.Q.value = 5.5;
+    silkBp.frequency.setValueAtTime(2400 * jitter, now + 0.006);
+    silkBp.frequency.exponentialRampToValueAtTime(4200 * jitter, now + 0.006 + silkDur);
+
+    const silkGain = ctx.createGain();
+    silkGain.gain.setValueAtTime(0.0001, now + 0.006);
+    silkGain.gain.linearRampToValueAtTime(0.17, now + 0.014);
+    silkGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.006 + silkDur);
+    silkGain.gain.linearRampToValueAtTime(0, now + 0.006 + silkDur + 0.008);
+
+    silkSrc.connect(silkBp);
+    silkBp.connect(silkGain);
+    silkGain.connect(this.sfxBus);
+    const silkOffset = Math.random() * Math.max(0.01, this.whiteNoiseBuf.duration - silkDur - 0.04);
+    silkSrc.start(now + 0.006, silkOffset, silkDur + 0.012);
+    silkSrc.onended = () => {
+      silkBp.disconnect();
+      silkGain.disconnect();
+    };
+  }
+
+  /**
+   * Satisfying multi-strand rapid silk cinch & lock when an enemy is fully
+   * cocooned and neutralized.
+   */
+  playWebCocoonWrap(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuf) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastWebCocoonTime < WEB_COCOON_MIN_GAP_S) return;
+    this.lastWebCocoonTime = now;
+
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    // Layer 1: Three rapid staggered ascending silk-strand wrap lashes
+    for (let i = 0; i < 3; i++) {
+      const tStart = now + i * 0.055;
+      const strandDur = 0.092;
+      const pitchScale = (1.0 + i * 0.16) * jitter;
+
+      const src = ctx.createBufferSource();
+      src.buffer = this.whiteNoiseBuf;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 5.8;
+      bp.frequency.setValueAtTime(680 * pitchScale, tStart);
+      bp.frequency.exponentialRampToValueAtTime(3150 * pitchScale, tStart + 0.052);
+      bp.frequency.exponentialRampToValueAtTime(2050 * pitchScale, tStart + strandDur);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, tStart);
+      gain.gain.linearRampToValueAtTime(0.22 + i * 0.045, tStart + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0008, tStart + strandDur);
+      gain.gain.linearRampToValueAtTime(0, tStart + strandDur + 0.008);
+
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.sfxBus);
+      const offset = Math.random() * Math.max(0.01, this.whiteNoiseBuf.duration - strandDur - 0.04);
+      src.start(tStart, offset, strandDur + 0.012);
+      src.onended = () => {
+        bp.disconnect();
+        gain.disconnect();
+      };
+    }
+
+    // Layer 2: Rising elastic silk tension cinch resonance
+    const cinchStart = now + 0.02;
+    const cinchOsc = ctx.createOscillator();
+    cinchOsc.type = 'triangle';
+    cinchOsc.frequency.setValueAtTime(280 * jitter, cinchStart);
+    cinchOsc.frequency.exponentialRampToValueAtTime(740 * jitter, now + 0.15);
+    cinchOsc.frequency.exponentialRampToValueAtTime(1120 * jitter, now + 0.21);
+    cinchOsc.frequency.exponentialRampToValueAtTime(860 * jitter, now + 0.29);
+
+    const cinchBp = ctx.createBiquadFilter();
+    cinchBp.type = 'bandpass';
+    cinchBp.frequency.value = 1250;
+    cinchBp.Q.value = 1.9;
+
+    const cinchGain = ctx.createGain();
+    cinchGain.gain.setValueAtTime(0.0001, cinchStart);
+    cinchGain.gain.linearRampToValueAtTime(0.16, now + 0.165);
+    cinchGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.295);
+    cinchGain.gain.linearRampToValueAtTime(0, now + 0.308);
+
+    cinchOsc.connect(cinchBp);
+    cinchBp.connect(cinchGain);
+    cinchGain.connect(this.sfxBus);
+    cinchOsc.start(cinchStart);
+    cinchOsc.stop(now + 0.312);
+    cinchOsc.onended = () => {
+      cinchBp.disconnect();
+      cinchGain.disconnect();
+    };
+
+    // Layer 3: Final taut cocoon-lock thud + crisp adhesive seal snap
+    const lockStart = now + 0.17;
+    const lockOsc = ctx.createOscillator();
+    lockOsc.type = 'sine';
+    lockOsc.frequency.setValueAtTime(168 * jitter, lockStart);
+    lockOsc.frequency.exponentialRampToValueAtTime(56 * jitter, lockStart + 0.095);
+
+    const lockGain = ctx.createGain();
+    lockGain.gain.setValueAtTime(0.0001, lockStart);
+    lockGain.gain.linearRampToValueAtTime(0.25, lockStart + 0.005);
+    lockGain.gain.exponentialRampToValueAtTime(0.0008, lockStart + 0.098);
+    lockGain.gain.linearRampToValueAtTime(0, lockStart + 0.108);
+
+    lockOsc.connect(lockGain);
+    lockGain.connect(this.sfxBus);
+    lockOsc.start(lockStart);
+    lockOsc.stop(lockStart + 0.112);
+    lockOsc.onended = () => {
+      lockGain.disconnect();
+    };
+
+    const sealDur = 0.058;
+    const sealSrc = ctx.createBufferSource();
+    sealSrc.buffer = this.whiteNoiseBuf;
+
+    const sealHp = ctx.createBiquadFilter();
+    sealHp.type = 'highpass';
+    sealHp.frequency.setValueAtTime(2200 * jitter, lockStart);
+    sealHp.frequency.exponentialRampToValueAtTime(4400 * jitter, lockStart + sealDur);
+
+    const sealGain = ctx.createGain();
+    sealGain.gain.setValueAtTime(0.0001, lockStart);
+    sealGain.gain.linearRampToValueAtTime(0.22, lockStart + 0.004);
+    sealGain.gain.exponentialRampToValueAtTime(0.0008, lockStart + sealDur);
+    sealGain.gain.linearRampToValueAtTime(0, lockStart + sealDur + 0.008);
+
+    sealSrc.connect(sealHp);
+    sealHp.connect(sealGain);
+    sealGain.connect(this.sfxBus);
+    const sealOffset = Math.random() * Math.max(0.01, this.whiteNoiseBuf.duration - sealDur - 0.04);
+    sealSrc.start(lockStart, sealOffset, sealDur + 0.012);
+    sealSrc.onended = () => {
+      sealHp.disconnect();
+      sealGain.disconnect();
+    };
+  }
+
+  /**
+   * Iconic crisp, subtle, unmistakable high-tech Spider-Sense tingle pulse:
+   * warm shimmering harmonic chime + subtle synaptic breath sweep.
+   * Strictly rate-limited (>= 0.55 s cooldown) so it never spams.
+   */
+  playSpiderSenseWarn(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.pinkNoiseBufL) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastSpiderSenseTime < SPIDER_SENSE_COOLDOWN_S) return;
+    this.lastSpiderSenseTime = now;
+
+    // Layer 1: Warm shimmering harmonic chime (B5 + gently detuned E6 twin for iconic 8 Hz tingle)
+    const chimeDur = 0.34;
+    const chimeBus = ctx.createGain();
+    chimeBus.gain.setValueAtTime(0.0001, now);
+    chimeBus.gain.linearRampToValueAtTime(1.0, now + 0.018);
+    chimeBus.gain.linearRampToValueAtTime(0.42, now + 0.075);
+    chimeBus.gain.linearRampToValueAtTime(0.76, now + 0.115);
+    chimeBus.gain.exponentialRampToValueAtTime(0.0008, now + chimeDur);
+    chimeBus.gain.linearRampToValueAtTime(0, now + chimeDur + 0.018);
+    chimeBus.connect(this.sfxBus);
+
+    let activeChimes = SPIDER_SENSE_PARTIALS.length;
+    for (let i = 0; i < SPIDER_SENSE_PARTIALS.length; i++) {
+      const [freq, level] = SPIDER_SENSE_PARTIALS[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * 0.992, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.006, now + 0.11);
+      osc.frequency.exponentialRampToValueAtTime(freq, now + chimeDur);
+
+      const pGain = ctx.createGain();
+      pGain.gain.value = level;
+
+      osc.connect(pGain);
+      pGain.connect(chimeBus);
+      osc.start(now);
+      osc.stop(now + chimeDur + 0.022);
+      osc.onended = () => {
+        pGain.disconnect();
+        activeChimes--;
+        if (activeChimes <= 0) {
+          chimeBus.disconnect();
+        }
+      };
+    }
+
+    // Layer 2: Subtle rising synaptic breath sweep
+    const breathDur = 0.28;
+    const breathSrc = ctx.createBufferSource();
+    breathSrc.buffer = this.pinkNoiseBufL;
+
+    const breathBp = ctx.createBiquadFilter();
+    breathBp.type = 'bandpass';
+    breathBp.Q.value = 4.2;
+    breathBp.frequency.setValueAtTime(720, now);
+    breathBp.frequency.exponentialRampToValueAtTime(2950, now + 0.135);
+    breathBp.frequency.exponentialRampToValueAtTime(1820, now + breathDur);
+
+    const breathGain = ctx.createGain();
+    breathGain.gain.setValueAtTime(0.0001, now);
+    breathGain.gain.linearRampToValueAtTime(0.088, now + 0.05);
+    breathGain.gain.exponentialRampToValueAtTime(0.0008, now + breathDur);
+    breathGain.gain.linearRampToValueAtTime(0, now + breathDur + 0.015);
+
+    breathSrc.connect(breathBp);
+    breathBp.connect(breathGain);
+    breathGain.connect(this.sfxBus);
+    const breathOffset = Math.random() * Math.max(0.01, this.pinkNoiseBufL.duration - breathDur - 0.04);
+    breathSrc.start(now, breathOffset, breathDur + 0.02);
+    breathSrc.onended = () => {
+      breathBp.disconnect();
+      breathGain.disconnect();
+    };
+
+    // Layer 3: Crisp micro reflex sparkle (B6 -> E7)
+    const sparkOsc = ctx.createOscillator();
+    sparkOsc.type = 'triangle';
+    sparkOsc.frequency.setValueAtTime(1975.53, now);
+    sparkOsc.frequency.exponentialRampToValueAtTime(2637.02, now + 0.085);
+
+    const sparkGain = ctx.createGain();
+    sparkGain.gain.setValueAtTime(0.0001, now);
+    sparkGain.gain.linearRampToValueAtTime(0.028, now + 0.012);
+    sparkGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.095);
+    sparkGain.gain.linearRampToValueAtTime(0, now + 0.105);
+
+    sparkOsc.connect(sparkGain);
+    sparkGain.connect(this.sfxBus);
+    sparkOsc.start(now);
+    sparkOsc.stop(now + 0.11);
+    sparkOsc.onended = () => {
+      sparkGain.disconnect();
+    };
+  }
+
+  /**
+   * Sleek aerodynamic zip-whoosh + brief shimmering harmonic ping when executing
+   * a well-timed Spider-Sense perfect dodge.
+   */
+  playPerfectDodge(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.pinkNoiseBufR) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastPerfectDodgeTime < PERFECT_DODGE_MIN_GAP_S) return;
+    this.lastPerfectDodgeTime = now;
+
+    this.stepParity = -this.stepParity;
+    const startPan = -0.34 * this.stepParity;
+    const endPan = 0.34 * this.stepParity;
+
+    // Layer 1: Sleek stereo-swept aerodynamic zip-whoosh
+    const whooshDur = 0.26;
+    const whooshOut = createStereoOutput(ctx, startPan, this.sfxBus);
+    if (whooshOut.panner) {
+      whooshOut.panner.pan.linearRampToValueAtTime(endPan, now + whooshDur);
+    }
+
+    const whooshSrc = ctx.createBufferSource();
+    whooshSrc.buffer = this.pinkNoiseBufR;
+
+    const whooshBp = ctx.createBiquadFilter();
+    whooshBp.type = 'bandpass';
+    whooshBp.Q.value = 2.6;
+    whooshBp.frequency.setValueAtTime(320, now);
+    whooshBp.frequency.exponentialRampToValueAtTime(2480, now + 0.088);
+    whooshBp.frequency.exponentialRampToValueAtTime(620, now + whooshDur);
+
+    const whooshGain = ctx.createGain();
+    whooshGain.gain.setValueAtTime(0.0001, now);
+    whooshGain.gain.linearRampToValueAtTime(0.30, now + 0.036);
+    whooshGain.gain.exponentialRampToValueAtTime(0.0008, now + whooshDur);
+    whooshGain.gain.linearRampToValueAtTime(0, now + whooshDur + 0.015);
+
+    whooshSrc.connect(whooshBp);
+    whooshBp.connect(whooshGain);
+    whooshGain.connect(whooshOut.input);
+    const whooshOffset = Math.random() * Math.max(0.01, this.pinkNoiseBufR.duration - whooshDur - 0.04);
+    whooshSrc.start(now, whooshOffset, whooshDur + 0.02);
+    whooshSrc.onended = () => {
+      whooshBp.disconnect();
+      whooshGain.disconnect();
+      whooshOut.input.disconnect();
+    };
+
+    // Layer 2: Acrobatic slip-momentum body core
+    const slipOsc = ctx.createOscillator();
+    slipOsc.type = 'triangle';
+    slipOsc.frequency.setValueAtTime(215, now);
+    slipOsc.frequency.exponentialRampToValueAtTime(660, now + 0.055);
+    slipOsc.frequency.exponentialRampToValueAtTime(175, now + 0.145);
+
+    const slipGain = ctx.createGain();
+    slipGain.gain.setValueAtTime(0.0001, now);
+    slipGain.gain.linearRampToValueAtTime(0.13, now + 0.014);
+    slipGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
+    slipGain.gain.linearRampToValueAtTime(0, now + 0.16);
+
+    slipOsc.connect(slipGain);
+    slipGain.connect(this.sfxBus);
+    slipOsc.start(now);
+    slipOsc.stop(now + 0.165);
+    slipOsc.onended = () => {
+      slipGain.disconnect();
+    };
+
+    // Layer 3: Brief shimmering harmonic ping (E6 + B6 + delicate E7 air sparkle)
+    for (let i = 0; i < PERFECT_DODGE_PINGS.length; i++) {
+      const [freq, delay, dur, level] = PERFECT_DODGE_PINGS[i];
+      const t0 = now + delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(level, t0 + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0006, t0 + dur);
+      gain.gain.linearRampToValueAtTime(0, t0 + dur + 0.014);
+
+      osc.connect(gain);
+      gain.connect(this.sfxBus);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.018);
+      osc.onended = () => {
+        gain.disconnect();
+      };
+    }
+  }
+
+  /**
+   * Sharp sci-fi tactical pulse rifle crack (1600 -> 280 Hz swept saw/triangle
+   * core + tight high-energy snap).
+   */
+  playEnemyBlasterShot(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuf) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastEnemyBlasterTime < ENEMY_BLASTER_MIN_GAP_S) return;
+    this.lastEnemyBlasterTime = now;
+
+    const jitter = 0.94 + Math.random() * 0.12;
+    const pan = (Math.random() * 2 - 1) * 0.28;
+    const voiceOut = createStereoOutput(ctx, pan, this.sfxBus).input;
+
+    let activeLayers = 3;
+    const finishVoice = (): void => {
+      activeLayers--;
+      if (activeLayers <= 0) {
+        voiceOut.disconnect();
+      }
+    };
+
+    // Layer 1: Swept tactical sawtooth pulse core (1600 -> 280 Hz)
+    const pulseDur = 0.118;
+    const sawOsc = ctx.createOscillator();
+    sawOsc.type = 'sawtooth';
+    sawOsc.frequency.setValueAtTime(1600 * jitter, now);
+    sawOsc.frequency.exponentialRampToValueAtTime(280 * jitter, now + pulseDur);
+
+    const sawLp = ctx.createBiquadFilter();
+    sawLp.type = 'lowpass';
+    sawLp.Q.value = 3.1;
+    sawLp.frequency.setValueAtTime(4800 * jitter, now);
+    sawLp.frequency.exponentialRampToValueAtTime(640 * jitter, now + pulseDur);
+
+    const sawGain = ctx.createGain();
+    sawGain.gain.setValueAtTime(0.0001, now);
+    sawGain.gain.linearRampToValueAtTime(0.21, now + 0.003);
+    sawGain.gain.exponentialRampToValueAtTime(0.0008, now + pulseDur);
+    sawGain.gain.linearRampToValueAtTime(0, now + pulseDur + 0.01);
+
+    sawOsc.connect(sawLp);
+    sawLp.connect(sawGain);
+    sawGain.connect(voiceOut);
+    sawOsc.start(now);
+    sawOsc.stop(now + pulseDur + 0.014);
+    sawOsc.onended = () => {
+      sawLp.disconnect();
+      sawGain.disconnect();
+      finishVoice();
+    };
+
+    // Layer 2: Focused triangle plasma weight harmonic (1600 -> 280 Hz + punchy sub octave)
+    const triDur = 0.126;
+    const triOsc = ctx.createOscillator();
+    triOsc.type = 'triangle';
+    triOsc.frequency.setValueAtTime(800 * jitter, now);
+    triOsc.frequency.exponentialRampToValueAtTime(140 * jitter, now + triDur);
+
+    const triGain = ctx.createGain();
+    triGain.gain.setValueAtTime(0.0001, now);
+    triGain.gain.linearRampToValueAtTime(0.175, now + 0.004);
+    triGain.gain.exponentialRampToValueAtTime(0.0008, now + triDur);
+    triGain.gain.linearRampToValueAtTime(0, now + triDur + 0.01);
+
+    triOsc.connect(triGain);
+    triGain.connect(voiceOut);
+    triOsc.start(now);
+    triOsc.stop(now + triDur + 0.014);
+    triOsc.onended = () => {
+      triGain.disconnect();
+      finishVoice();
+    };
+
+    // Layer 3: Tight tactical rifle muzzle crack snap
+    const snapDur = 0.044;
+    const snapSrc = ctx.createBufferSource();
+    snapSrc.buffer = this.whiteNoiseBuf;
+
+    const snapHp = ctx.createBiquadFilter();
+    snapHp.type = 'highpass';
+    snapHp.frequency.value = 1450 * jitter;
+    snapHp.Q.value = 1.6;
+
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.0001, now);
+    snapGain.gain.linearRampToValueAtTime(0.30, now + 0.002);
+    snapGain.gain.exponentialRampToValueAtTime(0.0008, now + snapDur);
+    snapGain.gain.linearRampToValueAtTime(0, now + snapDur + 0.007);
+
+    snapSrc.connect(snapHp);
+    snapHp.connect(snapGain);
+    snapGain.connect(voiceOut);
+    const snapOffset = Math.random() * Math.max(0.01, this.whiteNoiseBuf.duration - snapDur - 0.04);
+    snapSrc.start(now, snapOffset, snapDur + 0.01);
+    snapSrc.onended = () => {
+      snapHp.disconnect();
+      snapGain.disconnect();
+      finishVoice();
+    };
+  }
+
+  /**
+   * Warm, subtle heroic E-major synth-bell resolve chord harmonizing cleanly
+   * with the E-Major Blood Cultures soundtrack when a street or rooftop
+   * encounter is cleared.
+   */
+  playEncounterCleared(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.pinkNoiseBufL) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastEncounterClearedTime < ENCOUNTER_CLEARED_MIN_GAP_S) return;
+    this.lastEncounterClearedTime = now;
+
+    // Warm shared tone-shaping filter bus so the chord blooms & dissolves dreamily
+    const chordLp = ctx.createBiquadFilter();
+    chordLp.type = 'lowpass';
+    chordLp.Q.value = 0.75;
+    chordLp.frequency.setValueAtTime(3200, now);
+    chordLp.frequency.exponentialRampToValueAtTime(1150, now + 1.55);
+
+    const chordGain = ctx.createGain();
+    chordGain.gain.value = 1.0;
+
+    chordLp.connect(chordGain);
+    chordGain.connect(this.sfxBus);
+
+    // E-Major heroic synth-bell arpeggiated bloom (E4, B4, E5, G#5, B5, E6)
+    let activeVoices = ENCOUNTER_CLEARED_VOICES.length;
+    for (let i = 0; i < ENCOUNTER_CLEARED_VOICES.length; i++) {
+      const [freq, type, delay, dur, peak] = ENCOUNTER_CLEARED_VOICES[i];
+      const t0 = now + delay;
+
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(peak, t0 + 0.028);
+      env.gain.exponentialRampToValueAtTime(peak * 0.42, t0 + 0.26);
+      env.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
+      env.gain.linearRampToValueAtTime(0, t0 + dur + 0.025);
+
+      osc.connect(env);
+      env.connect(chordLp);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.03);
+      osc.onended = () => {
+        env.disconnect();
+        activeVoices--;
+        if (activeVoices <= 0) {
+          chordLp.disconnect();
+          chordGain.disconnect();
+        }
+      };
+    }
+
+    // Subtle warm shimmer air swell beneath the resolve chord
+    const airDur = 0.68;
+    const airSrc = ctx.createBufferSource();
+    airSrc.buffer = this.pinkNoiseBufL;
+
+    const airBp = ctx.createBiquadFilter();
+    airBp.type = 'bandpass';
+    airBp.Q.value = 2.4;
+    airBp.frequency.setValueAtTime(1250, now);
+    airBp.frequency.exponentialRampToValueAtTime(2450, now + 0.32);
+    airBp.frequency.exponentialRampToValueAtTime(1500, now + airDur);
+
+    const airGain = ctx.createGain();
+    airGain.gain.setValueAtTime(0.0001, now);
+    airGain.gain.linearRampToValueAtTime(0.034, now + 0.14);
+    airGain.gain.exponentialRampToValueAtTime(0.0005, now + airDur);
+    airGain.gain.linearRampToValueAtTime(0, now + airDur + 0.02);
+
+    airSrc.connect(airBp);
+    airBp.connect(airGain);
+    airGain.connect(this.sfxBus);
+    const airOffset = Math.random() * Math.max(0.01, this.pinkNoiseBufL.duration - airDur - 0.04);
+    airSrc.start(now, airOffset, airDur + 0.025);
+    airSrc.onended = () => {
+      airBp.disconnect();
+      airGain.disconnect();
     };
   }
 
