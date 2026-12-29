@@ -3,6 +3,7 @@ import type {
   CameraMode,
   EncounterLocationKind,
   HeroPhysicsState,
+  HeroSuitId,
   InputSnapshot,
   TimeOfDayPreset,
   WeatherPreset,
@@ -55,6 +56,7 @@ export interface SuperHeroNycDebugApi {
   isReady: () => boolean;
   startNow: () => void;
   setCameraMode: (mode: CameraMode) => void;
+  setHeroSuit: (suit: HeroSuitId) => Promise<boolean>;
   setTimeOfDay: (preset: TimeOfDayPreset, instant?: boolean) => void;
   setWeather: (weather: WeatherPreset, instant?: boolean) => void;
   triggerLightning: () => void;
@@ -84,6 +86,7 @@ export interface SuperHeroNycDebugApi {
     activeVehicles: number;
     district: string;
     cameraMode: CameraMode;
+    heroSuit: HeroSuitId;
     timePreset: TimeOfDayPreset;
     weatherPreset: WeatherPreset;
     qualityTier: string;
@@ -431,6 +434,7 @@ async function bootstrap(): Promise<void> {
     onSelectCamera: (mode) => {
       setCameraMode(mode);
     },
+    onSelectSuit: (suit) => heroAnimator.setSuit(suit),
     onEnterVR: () => {
       playing = true;
       sound.unlock();
@@ -690,7 +694,7 @@ async function bootstrap(): Promise<void> {
 
   // 9. Expose Automation / Robot-Swinger Debug API
   window.__SUPER_HERO_NYC__ = {
-    version: '2.5.0',
+    version: '2.6.0',
     isReady: () => worldReady && streamer.getLoadedTileCount() > 0,
     startNow: () => {
       playing = true;
@@ -698,6 +702,7 @@ async function bootstrap(): Promise<void> {
       hud.setMenuOpen(false);
     },
     setCameraMode,
+    setHeroSuit: (suit: HeroSuitId) => heroAnimator.setSuit(suit),
     setTimeOfDay,
     setWeather,
     triggerLightning: () => {
@@ -751,6 +756,7 @@ async function bootstrap(): Promise<void> {
         activeVehicles: traffic.getActiveVehicleCount(),
         district: lastDistrict,
         cameraMode: cameraSystem.mode,
+        heroSuit: heroAnimator.getCurrentSuit(),
         timePreset: currentTimePreset,
         weatherPreset: currentWeather,
         qualityTier: activeProfile.tier,
@@ -1062,7 +1068,8 @@ async function bootstrap(): Promise<void> {
         fpsSmoothed,
         streamer.getLoadedTileCount(),
         requestedQuality,
-        currentWeather
+        currentWeather,
+        heroAnimator.getCurrentSuit()
       );
       minimap.update(st, cameraSystem.yaw, lastDistrict);
     }

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 
 export type CameraMode = 'third-person' | 'first-person' | 'vr';
 
+export type HeroSuitId = 'ps5-advanced' | 'ps5-symbiote' | 'classic-blender';
+
 export type TimeOfDayPreset = 'golden-hour' | 'midday' | 'neon-rain-night' | 'dawn';
 
 export type WeatherPreset =

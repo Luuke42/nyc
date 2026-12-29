@@ -1,6 +1,7 @@
 import type {
   CameraMode,
   HeroPhysicsState,
+  HeroSuitId,
   PointLaunchTarget,
   TimeOfDayPreset,
   WeatherPreset,
@@ -12,6 +13,7 @@ export type QualityTierOption = 'auto' | 'quest3s-mobile' | 'pc-balanced' | 'pc-
 export interface HudCallbacks {
   onStartPlay: () => void;
   onSelectCamera: (mode: CameraMode) => void;
+  onSelectSuit?: (suit: HeroSuitId) => void | Promise<boolean>;
   onEnterVR: () => void;
   onSelectTimeOfDay: (preset: TimeOfDayPreset) => void;
   onSelectWeather?: (weather: WeatherPreset) => void;
@@ -25,7 +27,33 @@ export interface HudCallbacks {
   onSpawnEncounter?: (kind: 'street' | 'rooftop') => void;
 }
 
-const APP_VERSION = 'v2.5.0';
+const APP_VERSION = 'v2.6.0';
+
+const SUIT_OPTIONS: ReadonlyArray<{
+  id: HeroSuitId;
+  label: string;
+  sub: string;
+  tooltip: string;
+}> = [
+  {
+    id: 'ps5-advanced',
+    label: 'PS5 Advanced',
+    sub: 'Marvel Rivals',
+    tooltip: 'Switch to Spider-Man PS5 Advanced Suit (Sketchfab CC-BY, 50-bone IK)',
+  },
+  {
+    id: 'ps5-symbiote',
+    label: 'PS5 Symbiote',
+    sub: 'Black Suit',
+    tooltip: 'Switch to Spider-Man Symbiote Black Suit PS5 (Sketchfab CC-BY, 50-bone IK)',
+  },
+  {
+    id: 'classic-blender',
+    label: 'Classic Suit',
+    sub: 'Advanced 2.0',
+    tooltip: 'Switch to Classic Blender Advanced 2.0 Suit with mechanical eye lenses',
+  },
+];
 
 const CAMERA_LABELS: Record<CameraMode, string> = {
   'third-person': '3RD',
@@ -364,6 +392,7 @@ export class HudAndMenu {
   private readonly menuBackdrop: HTMLDivElement;
   private readonly menuStatusEl: HTMLSpanElement;
   private readonly menuCamCards = new Map<CameraMode, HTMLButtonElement>();
+  private readonly menuSuitButtons = new Map<HeroSuitId, HTMLButtonElement>();
   private readonly menuTodCards = new Map<TimeOfDayPreset, HTMLButtonElement>();
   private readonly menuWeatherButtons = new Map<WeatherPreset, HTMLButtonElement>();
   private readonly menuQualityButtons = new Map<QualityTierOption, HTMLButtonElement>();
@@ -401,6 +430,7 @@ export class HudAndMenu {
   private lastAltM = -1;
   private lastDistrict = '';
   private lastCameraMode: CameraMode | null = null;
+  private lastHeroSuit: HeroSuitId | null = null;
   private lastTimePreset: TimeOfDayPreset | null = null;
   private lastWeatherPreset: WeatherPreset | null = null;
   private lastQualityTier: string | null = null;
@@ -684,6 +714,38 @@ export class HudAndMenu {
 
     camSection.append(camHead, camGrid, this.menuVrBtn);
 
+    // -- Left 1b: Hero Suit Selector (Command Menu ONLY — ZERO gameplay HUD overlays!) --
+    const suitSection = createEl('section', 'shny-section');
+    const suitHead = createEl('div', 'shny-section-head');
+    suitHead.append(
+      createEl('h3', 'shny-section-title', 'Hero Suit'),
+      createEl('span', 'shny-section-meta', '50-Bone IK · Live Swap')
+    );
+
+    const suitRow = createEl('div', 'shny-suit-row');
+    suitRow.setAttribute('role', 'radiogroup');
+    suitRow.setAttribute('aria-label', 'Hero Suit');
+    for (const opt of SUIT_OPTIONS) {
+      const btn = createEl('button', 'shny-suit-btn');
+      btn.type = 'button';
+      btn.dataset.suit = opt.id;
+      btn.title = opt.tooltip;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', opt.id === 'ps5-advanced' ? 'true' : 'false');
+      btn.append(
+        createEl('span', 'shny-suit-name', opt.label),
+        createEl('span', 'shny-suit-sub', opt.sub)
+      );
+      btn.addEventListener('click', () => {
+        this.lastHeroSuit = opt.id;
+        this.syncSuitHighlight(opt.id);
+        void this.callbacks.onSelectSuit?.(opt.id);
+      });
+      this.menuSuitButtons.set(opt.id, btn);
+      suitRow.append(btn);
+    }
+    suitSection.append(suitHead, suitRow);
+
     // -- Left 2: Atmosphere / Time of Day --
     const todSection = createEl('section', 'shny-section');
     const todHead = createEl('div', 'shny-section-head');
@@ -841,7 +903,7 @@ export class HudAndMenu {
     optList.append(this.muteRowBtn, this.musicRowBtn, this.vrComfortRowBtn, this.minimapRowBtn);
     optSection.append(optHead, optList);
 
-    leftCol.append(camSection, todSection, perfSection, optSection);
+    leftCol.append(camSection, suitSection, todSection, perfSection, optSection);
 
     // -- Right 1: Manhattan Fast Travel (10 Iconic Landmarks) --
     const travelSection = createEl('section', 'shny-section');
@@ -1016,6 +1078,7 @@ export class HudAndMenu {
     // Initialize default states
     this.setVrAvailable(false);
     this.syncCameraHighlight('third-person');
+    this.syncSuitHighlight('ps5-advanced');
     this.syncTimeHighlight('golden-hour');
     this.syncWeatherHighlight('partly-cloudy');
     this.syncQualityHighlight('auto', null, 'Auto');
@@ -1100,7 +1163,8 @@ export class HudAndMenu {
     fps: number,
     loadedTiles: number,
     qualityTier?: string,
-    weatherPreset?: WeatherPreset
+    weatherPreset?: WeatherPreset,
+    heroSuit?: HeroSuitId
   ): void {
     if (this.disposed) return;
 
@@ -1132,10 +1196,14 @@ export class HudAndMenu {
       this.districtEl.textContent = safeDistrict;
     }
 
-    // 3. Camera Mode sync across HUD pill, quick strip & Command Menu
+    // 3. Camera Mode & Hero Suit sync across HUD pill, quick strip & Command Menu
     if (cameraMode !== this.lastCameraMode) {
       this.lastCameraMode = cameraMode;
       this.syncCameraHighlight(cameraMode);
+    }
+    if (heroSuit !== undefined && heroSuit !== this.lastHeroSuit) {
+      this.lastHeroSuit = heroSuit;
+      this.syncSuitHighlight(heroSuit);
     }
 
     // 4. Time-of-day & Weather sync in Command Menu
@@ -1348,6 +1416,14 @@ export class HudAndMenu {
     }
     for (const [key, btn] of this.menuCamCards) {
       btn.classList.toggle('is-active', key === mode);
+    }
+  }
+
+  private syncSuitHighlight(suit: HeroSuitId): void {
+    for (const [key, btn] of this.menuSuitButtons) {
+      const active = key === suit;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
     }
   }
 

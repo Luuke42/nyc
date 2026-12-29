@@ -55,11 +55,11 @@ const TRAF_DIR_PEDESTRIAN = 3;
 const PEDESTRIAN_COUNT = 300;
 const PED_ARCHETYPE_COUNT = 4;
 const PED_SLOTS_PER_ARCHETYPE = PEDESTRIAN_COUNT / PED_ARCHETYPE_COUNT;
-const PED_ACTIVE_RADIUS_M = 260;
+const PED_ACTIVE_RADIUS_M = 132;
 const PED_ACTIVE_RADIUS_SQ = PED_ACTIVE_RADIUS_M * PED_ACTIVE_RADIUS_M;
-const PED_SPAWN_MIN_RADIUS_M = 14;
-const PED_SPAWN_MAX_RADIUS_M = 248;
-const PED_FADE_START_M = 232;
+const PED_SPAWN_MIN_RADIUS_M = 10;
+const PED_SPAWN_MAX_RADIUS_M = 126;
+const PED_FADE_START_M = 112;
 const PED_SIDEWALK_EXTRA_M = 1.8;
 const PED_PLAYER_REQUERY_DIST_SQ = 28 * 28;
 const PED_JUNCTION_CELL_M = 18;
@@ -73,6 +73,28 @@ const FERRY_GLB_URLS = [
   './assets/props/nyc_ferry.glb',
   '/assets/props/nyc_ferry.glb',
 ] as const;
+
+const PEDESTRIAN_GLB_SPECS: ReadonlyArray<{
+  readonly name: string;
+  readonly urls: readonly [string, string];
+}> = [
+  {
+    name: 'Nathan',
+    urls: ['./assets/pedestrians/ped_nathan.glb', '/assets/pedestrians/ped_nathan.glb'],
+  },
+  {
+    name: 'Sophia',
+    urls: ['./assets/pedestrians/ped_sophia.glb', '/assets/pedestrians/ped_sophia.glb'],
+  },
+  {
+    name: 'Eric',
+    urls: ['./assets/pedestrians/ped_eric.glb', '/assets/pedestrians/ped_eric.glb'],
+  },
+  {
+    name: 'Carla',
+    urls: ['./assets/pedestrians/ped_carla.glb', '/assets/pedestrians/ped_carla.glb'],
+  },
+];
 
 const WAKE_SEGMENTS = 36;
 const WAKE_LENGTH_M = 132;
@@ -3047,8 +3069,8 @@ attribute vec3 aPedTrouser;`
   float cPhase = cos(pedPhase);
 
   if (abs(legSign) > 0.5) {
-    float hipAng = sPhase * pedStride * legSign * 0.44 * flexW;
-    float kneeBend = (max(0.0, -sPhase * legSign) * 0.62 + max(0.0, cPhase * legSign) * 0.16) * pedStride + 0.08 * pedStride;
+    float hipAng = sPhase * pedStride * legSign * 0.36 * flexW;
+    float kneeBend = (max(0.0, -sPhase * legSign) * 0.54 + max(0.0, cPhase * legSign) * 0.14) * pedStride + 0.06 * pedStride;
     float totLegAng = hipAng + kneeBend * lowerLegW;
     if (abs(totLegAng) > 0.0001) {
       float ca = cos(totLegAng);
@@ -3177,6 +3199,293 @@ attribute vec3 aPedTrouser;`
   }
 
   // Wet-weather shoulder hunch & head duck in Manhattan rain (synchronized across torso & shoulders)
+  if (pedRain > 0.001) {
+    float hunchW = smoothstep(1.12, 1.56, origY);
+    float shrugW = smoothstep(1.20, 1.42, origY) * (1.0 - smoothstep(1.48, 1.62, origY));
+    transformed.z += pedRain * hunchW * 0.042;
+    transformed.y += pedRain * (shrugW * 0.022 - hunchW * 0.018);
+  }
+
+  // Natural pelvic & upper-body vertical walk cadence bounce (grounded cleanly at soles)
+  float bounceMask = smoothstep(0.06, 0.82, origY);
+  transformed.y += abs(cPhase) * 0.022 * pedStride * bounceMask;
+}`
+      );
+  };
+}
+
+/**
+ * Synthesizes articulated 2-bone walk-cycle vertex attributes (`aLimbAnim` & `aLimbAnim2`)
+ * directly onto a normalized standing-pose Renderpeople 3D-scanned pedestrian BufferGeometry
+ * (feet grounded at y = 0, facing +Z, centered at X = 0 / Z = 0).
+ */
+function populateScannedPedestrianLimbAttributes(geom: THREE.BufferGeometry): void {
+  const posAttr = geom.getAttribute('position');
+  if (!posAttr) return;
+
+  geom.computeBoundingBox();
+  const bbox = geom.boundingBox;
+  const minY = bbox ? bbox.min.y : 0;
+  const maxY = bbox ? bbox.max.y : 1.75;
+  if (Math.abs(minY) > 1e-4) {
+    geom.translate(0, -minY, 0);
+    geom.computeBoundingBox();
+  }
+  const height = Math.max(1.2, maxY - minY);
+
+  const minX = bbox ? bbox.min.x : -0.25;
+  const maxX = bbox ? bbox.max.x : 0.25;
+  const halfWidth = Math.max(Math.abs(minX), Math.abs(maxX));
+
+  const legMaxY = 0.445 * height;
+  const hipPivotY = 0.48 * height;
+  const kneePivotY = 0.27 * height;
+  const kneeBlendLo = 0.23 * height;
+  const kneeBlendHi = 0.30 * height;
+
+  const armMinY = 0.43 * height;
+  const armMaxY = 0.83 * height;
+  // Adaptive arm/torso split (~0.165m for standard frames, smoothly adapting down to 0.142m for slim frames like Sophia)
+  const armMinX = clamp(halfWidth * 0.65, 0.142, 0.168);
+  const shoulderPivotY = 0.78 * height;
+  const elbowPivotY = 0.62 * height;
+  const elbowBlendLo = 0.59 * height;
+  const elbowBlendHi = 0.65 * height;
+
+  const vCount = posAttr.count;
+  const anim = new Float32Array(vCount * 4);
+  const anim2 = new Float32Array(vCount * 4);
+
+  for (let i = 0; i < vCount; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const absX = Math.abs(x);
+    const o4 = i * 4;
+
+    if (y >= armMinY && y <= armMaxY && absX > armMinX) {
+      // Arms: smooth blend from shoulder/rib edge into full upper-arm & forearm swing
+      const armSign = x >= 0 ? 1 : -1;
+      const armXBlend = smoothstep(armMinX, armMinX + 0.034, absX);
+      const armTopBlend = 1.0 - smoothstep(0.79 * height, armMaxY + 0.005, y);
+      const flexWeight = clamp(armXBlend * armTopBlend, 0, 1);
+      const lowerArmWeight = 1.0 - smoothstep(elbowBlendLo, elbowBlendHi, y);
+
+      anim[o4] = 0;
+      anim[o4 + 1] = armSign;
+      anim[o4 + 2] = shoulderPivotY;
+      anim[o4 + 3] = flexWeight;
+
+      anim2[o4] = 0;
+      anim2[o4 + 1] = kneePivotY;
+      anim2[o4 + 2] = lowerArmWeight;
+      anim2[o4 + 3] = elbowPivotY;
+    } else if (y < legMaxY && absX > 0.01) {
+      // Legs: smooth hip & blazer-hem transition so jackets/coats stay crisp and trousers never stretch
+      const legSign = x >= 0 ? 1 : -1;
+      const hipBlend = 1.0 - smoothstep(0.365 * height, legMaxY, y);
+      const crotchBlend = smoothstep(0.01, 0.036, absX);
+      const flexWeight = clamp(hipBlend * crotchBlend, 0, 1);
+      const lowerLegWeight = 1.0 - smoothstep(kneeBlendLo, kneeBlendHi, y);
+
+      anim[o4] = legSign;
+      anim[o4 + 1] = 0;
+      anim[o4 + 2] = hipPivotY;
+      anim[o4 + 3] = flexWeight;
+
+      anim2[o4] = lowerLegWeight;
+      anim2[o4 + 1] = kneePivotY;
+      anim2[o4 + 2] = 0;
+      anim2[o4 + 3] = elbowPivotY;
+    } else {
+      // Torso & head: gentle counter-twist ramping from hips to shoulders, easing at head
+      const yNorm = clamp(y / height, 0, 1);
+      const torsoRamp = smoothstep(0.47, 0.78, yNorm);
+      const headEase = 1.0 - smoothstep(0.84, 0.94, yNorm) * 0.62;
+      const flexWeight = torsoRamp * headEase * 0.85;
+
+      anim[o4] = 0;
+      anim[o4 + 1] = 0;
+      anim[o4 + 2] = 0.62 * height;
+      anim[o4 + 3] = flexWeight;
+
+      anim2[o4] = 0;
+      anim2[o4 + 1] = kneePivotY;
+      anim2[o4 + 2] = 0;
+      anim2[o4 + 3] = elbowPivotY;
+    }
+  }
+
+  geom.setAttribute('aLimbAnim', new THREE.BufferAttribute(anim, 4));
+  geom.setAttribute('aLimbAnim2', new THREE.BufferAttribute(anim2, 4));
+  geom.computeBoundingSphere();
+}
+
+/**
+ * Patches a photo-scanned Renderpeople `MeshStandardMaterial` with the identical hierarchical
+ * 2-bone GPU articulated walk-cycle animation (hip + knee bend, ankle clearance, shoulder +
+ * elbow swing, pelvic bounce, torso counter-twist, rain hunch, and synced `objectNormal`
+ * rotation) WITHOUT overriding the real photo-scanned diffuse `map` or `normalMap`.
+ */
+function attachScannedPedestrianStrideShader(
+  mat: THREE.MeshStandardMaterial,
+  cacheKey: string
+): void {
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+attribute vec4 aLimbAnim;
+attribute vec4 aLimbAnim2;
+attribute vec3 aPedState;`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+{
+  float pedPhase = aPedState.x;
+  float pedStride = aPedState.y;
+  float pedRain = clamp((aPedState.z - 0.2) * 1.25, 0.0, 1.0);
+  float legSign = aLimbAnim.x;
+  float armSign = aLimbAnim.y;
+  float flexW = aLimbAnim.w;
+  float lowerLegW = aLimbAnim2.x;
+  float lowerArmW = aLimbAnim2.z;
+  float sPhase = sin(pedPhase);
+  float cPhase = cos(pedPhase);
+
+  if (abs(legSign) > 0.5) {
+    float hipAng = sPhase * pedStride * legSign * 0.36 * flexW;
+    float kneeBend = (max(0.0, -sPhase * legSign) * 0.54 + max(0.0, cPhase * legSign) * 0.14) * pedStride + 0.06 * pedStride;
+    float totLegAng = hipAng + kneeBend * lowerLegW;
+    if (abs(totLegAng) > 0.0001) {
+      float ca = cos(totLegAng);
+      float sa = sin(totLegAng);
+      float ny = objectNormal.y * ca - objectNormal.z * sa;
+      float nz = objectNormal.y * sa + objectNormal.z * ca;
+      objectNormal.y = ny;
+      objectNormal.z = nz;
+    }
+  } else if (abs(armSign) > 0.5) {
+    float shoulderAng = -sPhase * pedStride * armSign * 0.36 * flexW;
+    float elbowFlex = (0.16 + max(0.0, sPhase * armSign) * pedStride * 0.30) * flexW;
+    float totArmAng = shoulderAng - elbowFlex * lowerArmW;
+    if (abs(totArmAng) > 0.0001) {
+      float ca = cos(totArmAng);
+      float sa = sin(totArmAng);
+      float ny = objectNormal.y * ca - objectNormal.z * sa;
+      float nz = objectNormal.y * sa + objectNormal.z * ca;
+      objectNormal.y = ny;
+      objectNormal.z = nz;
+    }
+  } else if (abs(flexW) > 0.01) {
+    float twist = sPhase * pedStride * 0.068 * flexW;
+    float ct = cos(twist);
+    float st = sin(twist);
+    float nx = objectNormal.x * ct - objectNormal.z * st;
+    float nz = objectNormal.x * st + objectNormal.z * ct;
+    objectNormal.x = nx;
+    objectNormal.z = nz;
+  }
+
+  if (pedRain > 0.001) {
+    float hunchPitch = pedRain * 0.09 * smoothstep(1.12, 1.56, position.y);
+    float ch = cos(hunchPitch);
+    float sh = sin(hunchPitch);
+    float ny = objectNormal.y * ch - objectNormal.z * sh;
+    float nz2 = objectNormal.y * sh + objectNormal.z * ch;
+    objectNormal.y = ny;
+    objectNormal.z = nz2;
+  }
+}`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+{
+  float pedPhase = aPedState.x;
+  float pedStride = aPedState.y;
+  float pedRain = clamp((aPedState.z - 0.2) * 1.25, 0.0, 1.0);
+  float legSign = aLimbAnim.x;
+  float armSign = aLimbAnim.y;
+  float pivotY = aLimbAnim.z;
+  float flexW = aLimbAnim.w;
+  float lowerLegW = aLimbAnim2.x;
+  float kneePivotY = aLimbAnim2.y;
+  float lowerArmW = aLimbAnim2.z;
+  float elbowPivotY = aLimbAnim2.w;
+  float sPhase = sin(pedPhase);
+  float cPhase = cos(pedPhase);
+  float origY = transformed.y;
+
+  if (abs(legSign) > 0.5) {
+    // 1. Hierarchical knee flexion first (bends lower leg & foot BACKWARD around knee pivot)
+    float kneeBend = (max(0.0, -sPhase * legSign) * 0.54 + max(0.0, cPhase * legSign) * 0.14) * pedStride + 0.06 * pedStride;
+    float kAng = kneeBend * lowerLegW;
+    if (kAng > 0.0001) {
+      float ck = cos(kAng);
+      float sk = sin(kAng);
+      float kdy = transformed.y - kneePivotY;
+      float kdz = transformed.z;
+      transformed.y = kneePivotY + kdy * ck - kdz * sk;
+      transformed.z = kdy * sk + kdz * ck;
+    }
+    // Subtle push-off ankle heel-lift & forward swing foot clearance (strict edge0 < edge1 for Adreno/WebGL2!)
+    float footMask = (1.0 - smoothstep(0.08, 0.16, origY)) * lowerLegW;
+    if (footMask > 0.01) {
+      float rearFootMask = 1.0 - smoothstep(-0.05, 0.08, transformed.z);
+      float heelLift = max(0.0, sPhase * legSign) * pedStride * 0.026 * footMask * rearFootMask;
+      float swingClear = max(0.0, -sPhase * legSign) * pedStride * 0.028 * footMask;
+      transformed.y += heelLift + swingClear;
+    }
+    // 2. Then rotate articulated leg around hip pivot
+    float hipAng = sPhase * pedStride * legSign * 0.36 * flexW;
+    if (abs(hipAng) > 0.0001) {
+      float ch = cos(hipAng);
+      float sh = sin(hipAng);
+      float hdy = transformed.y - pivotY;
+      float hdz = transformed.z;
+      transformed.y = pivotY + hdy * ch - hdz * sh;
+      transformed.z = hdy * sh + hdz * ch;
+    }
+  } else if (abs(armSign) > 0.5) {
+    // 1. Hierarchical elbow flexion first (flexes forearm & hand FORWARD around elbow pivot)
+    float elbowFlex = (0.16 + max(0.0, sPhase * armSign) * pedStride * 0.30) * flexW;
+    float eAng = -elbowFlex * lowerArmW;
+    if (abs(eAng) > 0.0001) {
+      float ce = cos(eAng);
+      float se = sin(eAng);
+      float edy = transformed.y - elbowPivotY;
+      float edz = transformed.z;
+      transformed.y = elbowPivotY + edy * ce - edz * se;
+      transformed.z = edy * se + edz * ce;
+    }
+    // 2. Then rotate articulated arm around shoulder pivot
+    float shoulderAng = -sPhase * pedStride * armSign * 0.36 * flexW;
+    if (abs(shoulderAng) > 0.0001) {
+      float cs = cos(shoulderAng);
+      float ss = sin(shoulderAng);
+      float sdy = transformed.y - pivotY;
+      float sdz = transformed.z;
+      transformed.y = pivotY + sdy * cs - sdz * ss;
+      transformed.z = sdy * ss + sdz * cs;
+    }
+    if (pedRain > 0.001) {
+      transformed.x -= armSign * pedRain * 0.014 * (1.0 - smoothstep(0.86, 1.36, origY));
+    }
+  } else if (abs(flexW) > 0.01) {
+    // Gentle torso / pelvis / head counter-twist against leg swing
+    float twist = sPhase * pedStride * 0.068 * flexW;
+    float ct = cos(twist);
+    float st = sin(twist);
+    float tx = transformed.x * ct - transformed.z * st;
+    float tz = transformed.x * st + transformed.z * ct;
+    transformed.x = tx;
+    transformed.z = tz;
+  }
+
+  // Wet-weather shoulder hunch & head duck in Manhattan rain
   if (pedRain > 0.001) {
     float hunchW = smoothstep(1.12, 1.56, origY);
     float shrugW = smoothstep(1.20, 1.42, origY) * (1.0 - smoothstep(1.48, 1.62, origY));
@@ -3656,10 +3965,12 @@ export class LivingCityExtras {
   private readonly ownedMaterials: Set<THREE.Material> = new Set();
   private readonly ownedTextures: Set<THREE.Texture> = new Set();
 
-  // ---- System 1: Manhattan Sidewalk Pedestrians (4 Sculpted Archetypes = 9 Draw Calls) ----
+  // ---- System 1: Manhattan Sidewalk Pedestrians (4 Renderpeople 3D Scans = 5 Draw Calls; Procedural Fallback = 9) ----
   private maxActivePedestrians = PEDESTRIAN_COUNT;
   private readonly pedCoatMeshes: THREE.InstancedMesh[] = [];
   private readonly pedBodyMeshes: THREE.InstancedMesh[] = [];
+  private readonly pedArchetypeIsScanned: boolean[] = [false, false, false, false];
+  private readonly pedScannedMats: Array<THREE.MeshStandardMaterial | null> = [null, null, null, null];
   private pedShadowMesh: THREE.InstancedMesh | null = null;
   private pedCoatMat: THREE.MeshPhysicalMaterial | null = null;
   private pedBodyMat: THREE.MeshStandardMaterial | null = null;
@@ -3776,17 +4087,43 @@ export class LivingCityExtras {
       this.rebuildSidewalkGraph(streets, this.pendingPlayerPos);
     }
 
-    // 3. Concurrently load Blender Film-Reference Helicopter & Ferry GLBs
+    // 3. Concurrently load Blender Film-Reference Helicopter, Ferry & 4 Renderpeople 3D-Scanned Pedestrian GLBs
     const loader = new GLTFLoader();
-    const [heliRes, ferryRes] = await Promise.allSettled([
+    const [heliRes, ferryRes, ...pedResults] = await Promise.allSettled([
       loadGLBWithFallback(loader, HELI_GLB_URLS),
       loadGLBWithFallback(loader, FERRY_GLB_URLS),
+      ...PEDESTRIAN_GLB_SPECS.map((spec) => loadGLBWithFallback(loader, spec.urls)),
     ]);
 
     if (this.disposed) {
       if (heliRes.status === 'fulfilled') this.disposeObjectTree(heliRes.value.scene);
       if (ferryRes.status === 'fulfilled') this.disposeObjectTree(ferryRes.value.scene);
+      for (const pedRes of pedResults) {
+        if (pedRes.status === 'fulfilled') this.disposeObjectTree(pedRes.value.scene);
+      }
       return;
+    }
+
+    // Upgrade each pedestrian archetype seamlessly to its real 3D-scanned Renderpeople GLB (1 draw call each!)
+    for (let a = 0; a < PEDESTRIAN_GLB_SPECS.length && a < pedResults.length; a++) {
+      const spec = PEDESTRIAN_GLB_SPECS[a];
+      const pedRes = pedResults[a];
+      if (pedRes.status === 'fulfilled') {
+        try {
+          this.upgradePedestrianArchetypeFromGLB(a, spec.name, pedRes.value);
+        } catch (err) {
+          console.warn(
+            `[LivingCityExtras] Failed to upgrade pedestrian archetype ${spec.name}, keeping procedural fallback:`,
+            err
+          );
+          this.disposeObjectTree(pedRes.value.scene);
+        }
+      } else {
+        console.warn(
+          `[LivingCityExtras] Failed to load ${spec.urls[0]}, keeping procedural fallback:`,
+          pedRes.reason
+        );
+      }
     }
 
     let heliTemplate: THREE.Object3D;
@@ -3845,7 +4182,12 @@ export class LivingCityExtras {
         coatMesh.castShadow = false;
       }
       if (bodyMesh) {
-        bodyMesh.count = archCount;
+        if (this.pedArchetypeIsScanned[a]) {
+          bodyMesh.visible = false;
+          bodyMesh.count = 0;
+        } else {
+          bodyMesh.count = archCount;
+        }
         bodyMesh.castShadow = false;
       }
     }
@@ -3948,6 +4290,8 @@ export class LivingCityExtras {
     }
     this.pedCoatMat = null;
     this.pedBodyMat = null;
+    this.pedArchetypeIsScanned.fill(false);
+    this.pedScannedMats.fill(null);
     this.pedStateBuffers.length = 0;
     this.pedStateAttrs.length = 0;
 
@@ -4211,6 +4555,121 @@ export class LivingCityExtras {
 
     // Apply initial active budget evenly across all 4 archetype meshes + shadow mesh
     this.setBudget(this.maxActivePedestrians);
+  }
+
+  /**
+   * Seamlessly swaps a single procedural pedestrian archetype (`archIdx = 0..3`) to a real
+   * Renderpeople photorealistic 3D-scanned GLB (single mesh, single PBR material, GPU 2-bone
+   * stride shader) and hides its redundant procedural body layer so each scanned archetype
+   * costs only 1 draw call (5 draw calls total for all 300 pedestrians + Contact AO).
+   */
+  private upgradePedestrianArchetypeFromGLB(archIdx: number, scanName: string, gltf: GLTF): void {
+    const coatMesh = this.pedCoatMeshes[archIdx];
+    const bodyMesh = this.pedBodyMeshes[archIdx];
+    const stateAttr = this.pedStateAttrs[archIdx];
+    if (!coatMesh || !bodyMesh || !stateAttr) {
+      this.disposeObjectTree(gltf.scene);
+      return;
+    }
+
+    gltf.scene.updateMatrixWorld(true);
+    let sourceMesh: THREE.Mesh | null = null;
+    gltf.scene.traverse((child) => {
+      if (!sourceMesh && child instanceof THREE.Mesh && child.geometry) {
+        sourceMesh = child;
+      }
+    });
+    if (!sourceMesh) {
+      this.disposeObjectTree(gltf.scene);
+      return;
+    }
+
+    const meshObj = sourceMesh as THREE.Mesh;
+    const rawMat = Array.isArray(meshObj.material) ? meshObj.material[0] : meshObj.material;
+    if (!(rawMat instanceof THREE.MeshStandardMaterial)) {
+      this.disposeObjectTree(gltf.scene);
+      return;
+    }
+
+    // Clone geometry so any node transform is baked cleanly and we own its full lifecycle
+    const scannedGeom = meshObj.geometry.clone();
+    meshObj.geometry.dispose();
+    scannedGeom.applyMatrix4(meshObj.matrixWorld);
+    populateScannedPedestrianLimbAttributes(scannedGeom);
+    scannedGeom.setAttribute('aPedState', stateAttr);
+
+    // Keep Renderpeople photo-scanned PBR diffuse & normal maps intact; tune neutral matte cloth PBR
+    const scannedMat = rawMat;
+    scannedMat.name = `Renderpeople_${scanName}_Mat`;
+    scannedMat.color.setHex(0xffffff);
+    scannedMat.vertexColors = false;
+    scannedMat.roughness = this.lastWetness >= 0 ? clamp(0.84 - this.lastWetness * 0.30, 0.44, 0.86) : 0.84;
+    scannedMat.metalness = 0.02;
+    if (scannedMat.normalMap) {
+      scannedMat.normalScale.set(0.85, 0.85);
+    }
+    attachScannedPedestrianStrideShader(scannedMat, 'nyc-pedestrian-scanned-stride-v1');
+    scannedMat.needsUpdate = true;
+
+    // Dispose any unexpected extra meshes/materials in the GLTF tree while keeping scannedMat & its textures alive
+    gltf.scene.traverse((child) => {
+      if (!(child instanceof THREE.Mesh) || child === meshObj) return;
+      if (child.geometry) child.geometry.dispose();
+      const extraMats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of extraMats) {
+        if (m && m !== scannedMat) m.dispose();
+      }
+    });
+
+    // Track new scanned geometry, material, and photo-scanned textures for leak-free dispose()
+    this.ownedGeometries.add(scannedGeom);
+    this.ownedMaterials.add(scannedMat);
+    this.trackMaterialTextures(scannedMat);
+
+    // Detach shared aPedState before disposing superseded procedural geometries so GPU buffer stays alive!
+    const oldCoatGeom = coatMesh.geometry;
+    const oldBodyGeom = bodyMesh.geometry;
+
+    coatMesh.geometry = scannedGeom;
+    coatMesh.material = scannedMat;
+    coatMesh.name = `ManhattanPedestrians_Scanned_${scanName}`;
+    coatMesh.castShadow = false;
+    coatMesh.receiveShadow = true;
+
+    // Replace procedural coat tint palette with subtle neutral-white brightness variation [0.88..1.06]
+    // so photo-scanned Renderpeople faces & outfits remain crisp and color-accurate
+    for (let localIdx = 0; localIdx < PED_SLOTS_PER_ARCHETYPE; localIdx++) {
+      const globalIdx = localIdx * PED_ARCHETYPE_COUNT + archIdx;
+      const lum = 0.88 + hash01(globalIdx * 317 + 7) * 0.18;
+      this._color.setRGB(lum, lum, lum);
+      coatMesh.setColorAt(localIdx, this._color);
+    }
+    if (coatMesh.instanceColor) {
+      coatMesh.instanceColor.needsUpdate = true;
+    }
+
+    // Hide redundant procedural body InstancedMesh (0 draw calls, 0 matrix updates!)
+    bodyMesh.visible = false;
+    bodyMesh.count = 0;
+    this.group.remove(bodyMesh);
+
+    if (oldCoatGeom && oldCoatGeom !== scannedGeom) {
+      oldCoatGeom.deleteAttribute('aPedState');
+      oldCoatGeom.dispose();
+      this.ownedGeometries.delete(oldCoatGeom);
+    }
+    if (oldBodyGeom && oldBodyGeom !== scannedGeom) {
+      oldBodyGeom.deleteAttribute('aPedState');
+      oldBodyGeom.dispose();
+      this.ownedGeometries.delete(oldBodyGeom);
+    }
+
+    this.pedArchetypeIsScanned[archIdx] = true;
+    this.pedScannedMats[archIdx] = scannedMat;
+
+    // Re-sync current active pedestrian budget count on swapped mesh
+    const archCount = Math.floor((this.maxActivePedestrians + PED_ARCHETYPE_COUNT - 1 - archIdx) / PED_ARCHETYPE_COUNT);
+    coatMesh.count = archCount;
   }
 
   private junctionKey(x: number, z: number): number {
@@ -4634,16 +5093,25 @@ export class LivingCityExtras {
     for (let a = 0; a < PED_ARCHETYPE_COUNT; a++) {
       const archCount = Math.floor((activeCount + PED_ARCHETYPE_COUNT - 1 - a) / PED_ARCHETYPE_COUNT);
       coatMeshes[a].count = archCount;
-      bodyMeshes[a].count = archCount;
+      if (!this.pedArchetypeIsScanned[a]) {
+        bodyMeshes[a].count = archCount;
+      }
     }
     shadowMesh.count = activeCount;
     if (activeCount <= 0) return;
 
-    // Modulate wet raincoat / wool fabric roughness & sheen smoothly with rain wetness
-    if (this.pedCoatMat && this.pedBodyMat && Math.abs(wetness - this.lastWetness) > 0.005) {
-      this.pedCoatMat.roughness = clamp(0.84 - wetness * 0.34, 0.38, 0.88);
-      this.pedCoatMat.sheen = clamp(0.28 * (1.0 - wetness * 0.45), 0.14, 0.28);
-      this.pedBodyMat.roughness = clamp(0.76 - wetness * 0.24, 0.44, 0.86);
+    // Modulate wet raincoat / wool / photo-scanned fabric roughness smoothly with rain wetness
+    if (Math.abs(wetness - this.lastWetness) > 0.005) {
+      if (this.pedCoatMat && this.pedBodyMat) {
+        this.pedCoatMat.roughness = clamp(0.84 - wetness * 0.34, 0.38, 0.88);
+        this.pedCoatMat.sheen = clamp(0.28 * (1.0 - wetness * 0.45), 0.14, 0.28);
+        this.pedBodyMat.roughness = clamp(0.76 - wetness * 0.24, 0.44, 0.86);
+      }
+      const scannedRoughness = clamp(0.84 - wetness * 0.30, 0.44, 0.86);
+      for (let a = 0; a < this.pedScannedMats.length; a++) {
+        const sm = this.pedScannedMats[a];
+        if (sm) sm.roughness = scannedRoughness;
+      }
     }
 
     // Refresh nearby 260m sidewalk subset if player moved >= 28m
@@ -4669,12 +5137,13 @@ export class LivingCityExtras {
       const localIdx = i >> 2;
       const coatMesh = coatMeshes[archIdx];
       const bodyMesh = bodyMeshes[archIdx];
+      const isScanned = this.pedArchetypeIsScanned[archIdx];
 
       if (!ped.active || ped.segIdx < 0 || ped.segIdx >= this.allSegments.length) {
         if (!hasNearby || !this.spawnPedestrianOnNearbySidewalk(ped, playerPos, false)) {
           this._mat4.makeScale(0, 0, 0);
           coatMesh.setMatrixAt(localIdx, this._mat4);
-          bodyMesh.setMatrixAt(localIdx, this._mat4);
+          if (!isScanned) bodyMesh.setMatrixAt(localIdx, this._mat4);
           shadowMesh.setMatrixAt(i, this._mat4);
           continue;
         }
@@ -4723,14 +5192,14 @@ export class LivingCityExtras {
           ped.active = false;
           this._mat4.makeScale(0, 0, 0);
           coatMesh.setMatrixAt(localIdx, this._mat4);
-          bodyMesh.setMatrixAt(localIdx, this._mat4);
+          if (!isScanned) bodyMesh.setMatrixAt(localIdx, this._mat4);
           shadowMesh.setMatrixAt(i, this._mat4);
           continue;
         }
         // Hide for 1 frame while newly respawned ped fades in smoothly next tick
         this._mat4.makeScale(0, 0, 0);
         coatMesh.setMatrixAt(localIdx, this._mat4);
-        bodyMesh.setMatrixAt(localIdx, this._mat4);
+        if (!isScanned) bodyMesh.setMatrixAt(localIdx, this._mat4);
         shadowMesh.setMatrixAt(i, this._mat4);
         continue;
       }
@@ -4740,7 +5209,7 @@ export class LivingCityExtras {
         ped.active = false;
         this._mat4.makeScale(0, 0, 0);
         coatMesh.setMatrixAt(localIdx, this._mat4);
-        bodyMesh.setMatrixAt(localIdx, this._mat4);
+        if (!isScanned) bodyMesh.setMatrixAt(localIdx, this._mat4);
         shadowMesh.setMatrixAt(i, this._mat4);
         continue;
       }
@@ -4769,7 +5238,7 @@ export class LivingCityExtras {
       this._mat4.compose(this._pos, this._quat, this._scale);
 
       coatMesh.setMatrixAt(localIdx, this._mat4);
-      bodyMesh.setMatrixAt(localIdx, this._mat4);
+      if (!isScanned) bodyMesh.setMatrixAt(localIdx, this._mat4);
 
       // Grounded contact shadow disc glued to sidewalk surface
       this._pos.set(wx, groundY + 0.028, wz);
@@ -4790,7 +5259,9 @@ export class LivingCityExtras {
 
     for (let a = 0; a < PED_ARCHETYPE_COUNT; a++) {
       coatMeshes[a].instanceMatrix.needsUpdate = true;
-      bodyMeshes[a].instanceMatrix.needsUpdate = true;
+      if (!this.pedArchetypeIsScanned[a]) {
+        bodyMeshes[a].instanceMatrix.needsUpdate = true;
+      }
       stateAttrs[a].needsUpdate = true;
     }
     shadowMesh.instanceMatrix.needsUpdate = true;

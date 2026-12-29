@@ -5,6 +5,7 @@ import type {
   CameraMode,
   HandSide,
   HeroPhysicsState,
+  HeroSuitId,
   SpatialWorldQuery,
   TraversalState,
   WebLineState,
@@ -14,10 +15,11 @@ import type {
 // CONSTANTS & MODULE-LEVEL ZERO-ALLOCATION SCRATCH MATH
 // =============================================================================
 
-const HERO_GLB_URLS: readonly string[] = [
-  './assets/hero/hero_spider.glb',
-  '/assets/hero/hero_spider.glb',
-];
+const HERO_SUIT_URLS: Record<HeroSuitId, readonly string[]> = {
+  'ps5-advanced': ['./assets/hero/hero_spider_ps5.glb', '/assets/hero/hero_spider_ps5.glb'],
+  'ps5-symbiote': ['./assets/hero/hero_spider_symbiote.glb', '/assets/hero/hero_spider_symbiote.glb'],
+  'classic-blender': ['./assets/hero/hero_spider.glb', '/assets/hero/hero_spider.glb'],
+};
 
 const HERO_HIPS_HEIGHT = 0.95;
 const HERO_WALL_STANDOFF = 0.42;
@@ -469,6 +471,8 @@ export class ProceduralHeroAnimator {
   private readonly modelPivot: THREE.Group;
 
   private rig: HeroRig | null = null;
+  private currentSuit: HeroSuitId = 'ps5-advanced';
+  private suitLoadToken = 0;
   private visibilityMode: CameraMode = 'third-person';
   private disposed = false;
   private initialized = false;
@@ -697,22 +701,63 @@ export class ProceduralHeroAnimator {
   // PUBLIC API
   // ===========================================================================
 
-  async load(): Promise<void> {
-    if (this.disposed) return;
+  public getCurrentSuit(): HeroSuitId {
+    return this.currentSuit;
+  }
+
+  public async setSuit(suitId: HeroSuitId): Promise<boolean> {
+    if (this.disposed) return false;
+
+    const token = ++this.suitLoadToken;
+    const loaded = await this.loadAndBindSuit(suitId, token);
+    if (loaded) {
+      return true;
+    }
+
+    if (this.disposed || token !== this.suitLoadToken) {
+      return false;
+    }
+
+    // Fall back smoothly to classic Blender 50-bone suit if a custom suit fails
+    if (suitId !== 'classic-blender') {
+      const fallbackOk = await this.loadAndBindSuit('classic-blender', token);
+      if (fallbackOk) {
+        return false;
+      }
+      if (this.disposed || token !== this.suitLoadToken) {
+        return false;
+      }
+    }
+
+    // Sculpted articulated fallback rig ONLY if we still have no loaded GLB rig at all
+    if (!this.rig) {
+      this.rig = this.buildSculptedFallbackRig();
+      this.currentSuit = 'classic-blender';
+      this.applyVisibilityMask();
+      if (this.root.visible) {
+        this.root.updateMatrixWorld(true);
+      }
+    }
+    return false;
+  }
+
+  private async loadAndBindSuit(suitId: HeroSuitId, token: number): Promise<boolean> {
+    const urls = HERO_SUIT_URLS[suitId];
+    if (!urls || urls.length === 0) return false;
 
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
 
     let loadedGltf: GLTF | null = null;
-    for (const url of HERO_GLB_URLS) {
-      if (this.disposed) return;
+    for (const url of urls) {
+      if (this.disposed || token !== this.suitLoadToken) return false;
       try {
         const candidate = await loader.loadAsync(url);
-        if (this.disposed) {
+        if (this.disposed || token !== this.suitLoadToken) {
           if (candidate?.scene) {
             this.disposeObjectTree(candidate.scene);
           }
-          return;
+          return false;
         }
         if (candidate?.scene) {
           loadedGltf = candidate;
@@ -723,35 +768,38 @@ export class ProceduralHeroAnimator {
       }
     }
 
-    if (this.disposed) {
-      if (loadedGltf?.scene) {
-        this.disposeObjectTree(loadedGltf.scene);
-      }
-      return;
-    }
+    if (!loadedGltf?.scene) return false;
 
-    if (loadedGltf?.scene) {
-      const bound = this.bindGltfRig(loadedGltf.scene);
-      if (bound) {
-        if (this.rig) {
-          this.disposeObjectTree(this.rig.sceneRoot);
-          this.rig.sceneRoot.parent?.remove(this.rig.sceneRoot);
-        }
-        this.rig = bound;
-        this.applyVisibilityMask();
-        return;
-      }
-      // GLB loaded but failed skeleton binding — dispose all GPU resources before falling back!
+    if (this.disposed || token !== this.suitLoadToken) {
       this.disposeObjectTree(loadedGltf.scene);
+      return false;
     }
 
-    // Sculpted articulated fallback rig ONLY if GLB fails to load or is missing bones
-    if (this.rig) {
-      this.disposeObjectTree(this.rig.sceneRoot);
-      this.rig.sceneRoot.parent?.remove(this.rig.sceneRoot);
+    const bound = this.bindGltfRig(loadedGltf.scene);
+    if (!bound) {
+      // GLB loaded but failed skeleton binding — dispose all GPU resources safely!
+      this.disposeObjectTree(loadedGltf.scene);
+      return false;
     }
-    this.rig = this.buildSculptedFallbackRig();
+
+    const previousRig = this.rig;
+    this.rig = bound;
+    this.currentSuit = suitId;
+    if (previousRig) {
+      previousRig.sceneRoot.parent?.remove(previousRig.sceneRoot);
+      this.disposeObjectTree(previousRig.sceneRoot);
+    }
+
     this.applyVisibilityMask();
+    if (this.root.visible) {
+      this.root.updateMatrixWorld(true);
+    }
+    return true;
+  }
+
+  async load(): Promise<void> {
+    if (this.disposed) return;
+    await this.setSuit('ps5-advanced');
   }
 
   setVisibilityMode(mode: CameraMode): void {
@@ -1097,7 +1145,45 @@ export class ProceduralHeroAnimator {
       case 'hero_shooter_led':
         phys.emissiveIntensity = 3.2;
         break;
+      // PS5 Marvel Rivals Advanced Suit 2.0 (Sketchfab #5)
+      case 'MI_1036503_Body_01':
+      case 'MI_1036503_Body_02':
+      case 'MI_1036503_Head':
+        phys.sheen = 0.48;
+        phys.sheenRoughness = 0.44;
+        phys.sheenColor = new THREE.Color(0xdbe7ff);
+        phys.clearcoat = 0.18;
+        phys.clearcoatRoughness = 0.42;
+        phys.normalScale.set(1.25, 1.25);
+        phys.envMapIntensity = 1.26;
+        break;
+      case 'MI_1036503_Equip_01':
+        phys.clearcoat = 0.80;
+        phys.clearcoatRoughness = 0.16;
+        phys.normalScale.set(1.15, 1.15);
+        phys.envMapIntensity = 1.38;
+        break;
+      // PS5 Symbiote Black Suit (Sketchfab #3)
+      case 'symbiote_body':
+      case 'symbiote_head':
+        phys.sheen = 0.28;
+        phys.sheenRoughness = 0.32;
+        phys.sheenColor = new THREE.Color(0x4b5c82);
+        phys.clearcoat = 0.94;
+        phys.clearcoatRoughness = 0.10;
+        phys.envMapIntensity = 1.48;
+        break;
+      case 'symbiote_eyes':
+        phys.clearcoat = 1.0;
+        phys.clearcoatRoughness = 0.05;
+        phys.emissiveIntensity = Math.max(std.emissiveIntensity, 0.32);
+        phys.envMapIntensity = 1.5;
+        break;
       default:
+        phys.sheen = 0.28;
+        phys.sheenRoughness = 0.48;
+        phys.clearcoat = 0.16;
+        phys.clearcoatRoughness = 0.40;
         break;
     }
 

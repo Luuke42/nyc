@@ -3,16 +3,23 @@
  * for Super Hero New York (1:1 Manhattan).
  *
  * Features:
- *  - Builds 4 crisp, sculpted, beveled Film-Reference GPU-instanced LOD vehicle pools
- *    (~306–382 triangles/vehicle, 1–2 draw calls per class -> ~73k total tris at 220 cars!):
- *      * NYC Yellow Cab         — up to 160 instances (326 tris, 1 draw call)
- *      * MTA Transit Bus        — up to  45 instances (306 tris, 1 draw call)
- *      * NYPD Police Interceptor— up to  40 instances (382 tris, 2 draw calls w/ live R/B strobe)
- *      * NYC Box Delivery Truck — up to  55 instances (326 tris, 1 draw call)
- *    with baked procedural PBR atlases (Albedo, Sobel Normal, packed Roughness/Metalness, Emissive),
+ *  - Instant zero-freeze startup with sculpted procedural LOD fallbacks, hot-swapped
+ *    concurrently via `GLTFLoader` to 8 verified CC-BY Sketchfab NYC Vehicle GLBs
+ *    (1 single mesh + 1 single packed PBR material = 1 draw call per vehicle class,
+ *    ONLY 8 DRAW CALLS TOTAL for 220–300 cars in Manhattan!):
+ *      * 0: NYC Crown Vic Yellow Cab    — up to 80 instances (`nyc_crownvic_taxi.glb`)
+ *      * 1: MTA Transit Bus             — up to 28 instances (`nyc_mta_bus.glb`, `heavyOnly`)
+ *      * 2: NYPD Dodge Charger          — up to 22 instances (`nyc_charger_nypd.glb`)
+ *      * 3: Shvan '92 Delivery Van      — up to 32 instances (`nyc_shvan_delivery.glb`)
+ *      * 4: FDNY / EMS Ambulance        — up to 14 instances (`nyc_shvan_ambulance.glb`)
+ *      * 5: Modern Civilian Sedan       — up to 48 instances (`nyc_civilian_sedan.glb`)
+ *      * 6: Modern Civilian SUV         — up to 42 instances (`nyc_civilian_suv.glb`)
+ *      * 7: Modern Civilian Hatchback   — up to 34 instances (`nyc_civilian_hatch.glb`)
+ *    with baked PBR maps (Albedo, packed ORM, Emissive headlights/taillights/lightbars),
+ *    realistic Manhattan `instanceColor` paint variations for civilian classes,
  *    `castShadow = false`, `receiveShadow = true`, and grounded underbody contact AO shadow discs.
- *  - Dynamic `setBudget(maxVehicles)` smoothly caps active instances across all 4 classes
- *    (e.g., 75 on Quest 3S VR, 180–220 on PC Balanced, 280–300 on PC Ultra) retiring the
+ *  - Dynamic `setBudget(maxVehicles)` smoothly caps active instances across all 8 classes
+ *    (e.g., 80 on Quest 3S VR, 220 on PC Balanced, 300 on PC Ultra) retiring the
  *    farthest excess vehicles first so Quest 3S stays locked at 72–90 FPS.
  *  - Builds a real connected Manhattan lane & intersection graph from streamed `StreetRecord`s:
  *      * Respects NYC LION `trafDir`: `WithGeom` (1) one-way forward, `AgainstGeom` (2) one-way
@@ -35,6 +42,8 @@
  */
 
 import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { LightingState } from '../types';
 import type { StreetRecord } from '../world/spatialFormat';
 import type { TerrainAndCoast } from '../world/terrainAndCoast';
@@ -55,26 +64,75 @@ const TRAF_DIR_AGAINST_GEOM = 2;
 const TRAF_DIR_PEDESTRIAN = 3;
 
 // ---------------------------------------------------------------------------
-// Pool Budgets & Simulation Constants (300 Total Active NYC Vehicles)
+// Pool Budgets & Simulation Constants (300 Total Active NYC Vehicles, 8 Classes)
 // ---------------------------------------------------------------------------
 
 const VEHICLE_CLASS_CAB = 0;
 const VEHICLE_CLASS_BUS = 1;
 const VEHICLE_CLASS_NYPD = 2;
-const VEHICLE_CLASS_TRUCK = 3;
-const VEHICLE_CLASS_COUNT = 4;
+const VEHICLE_CLASS_VAN = 3;
+const VEHICLE_CLASS_AMBULANCE = 4;
+const VEHICLE_CLASS_SEDAN = 5;
+const VEHICLE_CLASS_SUV = 6;
+const VEHICLE_CLASS_HATCH = 7;
+const VEHICLE_CLASS_COUNT = 8;
+/** Internal alias used by procedural fallback atlas builder */
+const VEHICLE_CLASS_TRUCK = VEHICLE_CLASS_VAN;
 
-const POOL_CAB_COUNT = 160;
-const POOL_BUS_COUNT = 45;
-const POOL_NYPD_COUNT = 40;
-const POOL_TRUCK_COUNT = 55;
+const POOL_CAB_COUNT = 80;
+const POOL_BUS_COUNT = 28;
+const POOL_NYPD_COUNT = 22;
+const POOL_VAN_COUNT = 32;
+const POOL_AMBULANCE_COUNT = 14;
+const POOL_SEDAN_COUNT = 48;
+const POOL_SUV_COUNT = 42;
+const POOL_HATCH_COUNT = 34;
 const TOTAL_VEHICLE_CAPACITY =
-  POOL_CAB_COUNT + POOL_BUS_COUNT + POOL_NYPD_COUNT + POOL_TRUCK_COUNT; // 300
+  POOL_CAB_COUNT +
+  POOL_BUS_COUNT +
+  POOL_NYPD_COUNT +
+  POOL_VAN_COUNT +
+  POOL_AMBULANCE_COUNT +
+  POOL_SEDAN_COUNT +
+  POOL_SUV_COUNT +
+  POOL_HATCH_COUNT; // 300
 
-const ACTIVE_RADIUS_M = 550.0;
-const RECYCLE_RADIUS_M = 568.0;
-const REBUILD_STREET_RADIUS_M = 760.0;
-const GROUND_Y_OFFSET_M = 0.16;
+const ACTIVE_RADIUS_M = 285.0;
+const RECYCLE_RADIUS_M = 300.0;
+const REBUILD_STREET_RADIUS_M = 440.0;
+// Street asphalt ribbons in tileGeometryBuilder.ts sit at terrain.getHeight + 0.16 (local),
+// +0.175 (avenues), and +0.185 (highways/bridges). Because every GLB & fallback vehicle has
+// its tires resting flush at local Y = 0.000, matching road-class elevation keeps tires dead
+// flush on Manhattan asphalt with zero sinking or floating!
+const GROUND_Y_OFFSET_M = 0.164;
+
+function getRoadSurfaceYOffset(roadClass: number): number {
+  if (roadClass === ROAD_CLASS_HIGHWAY || roadClass === ROAD_CLASS_BRIDGE) return 0.187;
+  if (roadClass === ROAD_CLASS_AVENUE) return 0.177;
+  return GROUND_Y_OFFSET_M;
+}
+
+const WHITE_INSTANCE_COLOR = new THREE.Color(0xffffff);
+
+/**
+ * Realistic Manhattan civilian car-paint palette applied via `InstancedMesh.setColorAt()`
+ * on neutral pearl-silver civilian GLBs (`Sedan`, `SUV`, `Hatchback`). Headlights and ruby
+ * taillights live in `emissiveMap` so they stay pure warm-white / ruby-red on every paint!
+ */
+const NYC_CIVILIAN_PALETTE: readonly THREE.Color[] = [
+  new THREE.Color(0xf4f7fb), // Pearl White
+  new THREE.Color(0xcbd3dd), // Metallic Silver
+  new THREE.Color(0x8e97a4), // Titanium Grey
+  new THREE.Color(0x525a68), // Graphite Charcoal
+  new THREE.Color(0x2d3440), // Obsidian Black Metallic
+  new THREE.Color(0x2d3440), // Obsidian Black Metallic (authentic NYC black-car share)
+  new THREE.Color(0x2f4e7c), // Deep Manhattan Navy
+  new THREE.Color(0xa62c30), // Crimson Red
+  new THREE.Color(0x346049), // Forest Green
+  new THREE.Color(0xb0a088), // Champagne Bronze
+  new THREE.Color(0x4b6d8f), // Slate Steel Blue
+  new THREE.Color(0xd8dfe8), // Glacier Silver
+];
 
 // Manhattan grid axes (Avenues run 29 deg east of true North: +X = sin29, -Z = cos29 -> dir = (sin29, -cos29))
 const AVE_AXIS_X = Math.sin(MANHATTAN_GRID_ANGLE_RAD);
@@ -94,8 +152,8 @@ const CP_BOUND_MIN_V = -2055.0;
 const CP_BOUND_MAX_V = 2050.0;
 
 // Default runtime active budget (overridable anytime via setBudget(maxVehicles))
-const DEFAULT_PC_BUDGET = 220;
-const DEFAULT_QUEST_BUDGET = 80;
+const DEFAULT_PC_BUDGET = 104;
+const DEFAULT_QUEST_BUDGET = 48;
 
 // Coordinated Manhattan traffic signal cycle (seconds)
 const SIGNAL_CYCLE_SEC = 26.0;
@@ -112,6 +170,7 @@ const MAX_ACTIVE_LANES = 4096;
 interface VehicleClassSpec {
   readonly classId: number;
   readonly name: string;
+  readonly glbUrl: string;
   readonly capacity: number;
   readonly lengthM: number;
   readonly halfLengthM: number;
@@ -123,6 +182,7 @@ interface VehicleClassSpec {
   readonly decelMps2: number;
   readonly heavyOnly: boolean;
   readonly preferRightmost: boolean;
+  readonly civilianColors: boolean;
   readonly shadowScaleX: number;
   readonly shadowScaleZ: number;
   readonly lightPoolScaleX: number;
@@ -134,87 +194,187 @@ interface VehicleClassSpec {
 const VEHICLE_SPECS: readonly VehicleClassSpec[] = [
   {
     classId: VEHICLE_CLASS_CAB,
-    name: 'NYC_YellowCab',
+    name: 'NYC_CrownVicTaxi',
+    glbUrl: './assets/vehicles/nyc_crownvic_taxi.glb',
     capacity: POOL_CAB_COUNT,
-    lengthM: 4.76,
-    halfLengthM: 2.38,
-    widthM: 1.88,
-    wheelbaseM: 2.78,
+    lengthM: 4.95,
+    halfLengthM: 2.48,
+    widthM: 1.92,
+    wheelbaseM: 2.91,
     minSpeedMps: 10.2,
     maxSpeedMps: 15.8,
     accelMps2: 3.9,
     decelMps2: 7.4,
     heavyOnly: false,
     preferRightmost: false,
-    shadowScaleX: 2.28,
-    shadowScaleZ: 5.25,
+    civilianColors: false,
+    shadowScaleX: 2.30,
+    shadowScaleZ: 5.40,
     lightPoolScaleX: 4.8,
     lightPoolScaleZ: 14.5,
-    lightPoolForwardBias: 2.3,
+    lightPoolForwardBias: 2.35,
     bodyRollFactor: 0.011,
   },
   {
     classId: VEHICLE_CLASS_BUS,
     name: 'NYC_MTABus',
+    glbUrl: './assets/vehicles/nyc_mta_bus.glb',
     capacity: POOL_BUS_COUNT,
-    lengthM: 12.33,
-    halfLengthM: 6.17,
-    widthM: 2.65,
-    wheelbaseM: 7.2,
+    lengthM: 11.80,
+    halfLengthM: 5.90,
+    widthM: 2.58,
+    wheelbaseM: 6.80,
     minSpeedMps: 7.4,
     maxSpeedMps: 11.4,
     accelMps2: 2.1,
     decelMps2: 5.4,
     heavyOnly: true,
     preferRightmost: true,
-    shadowScaleX: 3.15,
-    shadowScaleZ: 12.9,
+    civilianColors: false,
+    shadowScaleX: 3.10,
+    shadowScaleZ: 12.40,
     lightPoolScaleX: 5.8,
-    lightPoolScaleZ: 22.0,
-    lightPoolForwardBias: 2.8,
+    lightPoolScaleZ: 21.5,
+    lightPoolForwardBias: 2.75,
     bodyRollFactor: 0.016,
   },
   {
     classId: VEHICLE_CLASS_NYPD,
-    name: 'NYC_NYPDCruiser',
+    name: 'NYC_NYPDCharger',
+    glbUrl: './assets/vehicles/nyc_charger_nypd.glb',
     capacity: POOL_NYPD_COUNT,
-    lengthM: 5.0,
-    halfLengthM: 2.5,
-    widthM: 1.95,
-    wheelbaseM: 2.95,
+    lengthM: 5.02,
+    halfLengthM: 2.51,
+    widthM: 1.94,
+    wheelbaseM: 3.05,
     minSpeedMps: 11.2,
     maxSpeedMps: 17.6,
     accelMps2: 4.4,
     decelMps2: 8.0,
     heavyOnly: false,
     preferRightmost: false,
-    shadowScaleX: 2.38,
-    shadowScaleZ: 5.5,
+    civilianColors: false,
+    shadowScaleX: 2.35,
+    shadowScaleZ: 5.50,
     lightPoolScaleX: 5.0,
     lightPoolScaleZ: 15.2,
     lightPoolForwardBias: 2.4,
     bodyRollFactor: 0.012,
   },
   {
-    classId: VEHICLE_CLASS_TRUCK,
-    name: 'NYC_DeliveryTruck',
-    capacity: POOL_TRUCK_COUNT,
-    lengthM: 7.8,
-    halfLengthM: 3.9,
-    widthM: 2.54,
-    wheelbaseM: 4.8,
-    minSpeedMps: 8.2,
-    maxSpeedMps: 12.4,
-    accelMps2: 2.45,
-    decelMps2: 5.8,
-    heavyOnly: true,
+    classId: VEHICLE_CLASS_VAN,
+    name: 'NYC_ShvanDelivery',
+    glbUrl: './assets/vehicles/nyc_shvan_delivery.glb',
+    capacity: POOL_VAN_COUNT,
+    lengthM: 5.40,
+    halfLengthM: 2.70,
+    widthM: 2.08,
+    wheelbaseM: 3.25,
+    minSpeedMps: 8.6,
+    maxSpeedMps: 13.2,
+    accelMps2: 2.9,
+    decelMps2: 6.4,
+    heavyOnly: false,
     preferRightmost: true,
-    shadowScaleX: 3.05,
-    shadowScaleZ: 8.35,
-    lightPoolScaleX: 5.5,
-    lightPoolScaleZ: 17.5,
-    lightPoolForwardBias: 2.5,
-    bodyRollFactor: 0.015,
+    civilianColors: false,
+    shadowScaleX: 2.55,
+    shadowScaleZ: 5.90,
+    lightPoolScaleX: 5.1,
+    lightPoolScaleZ: 15.5,
+    lightPoolForwardBias: 2.45,
+    bodyRollFactor: 0.014,
+  },
+  {
+    classId: VEHICLE_CLASS_AMBULANCE,
+    name: 'NYC_FDNYAmbulance',
+    glbUrl: './assets/vehicles/nyc_shvan_ambulance.glb',
+    capacity: POOL_AMBULANCE_COUNT,
+    lengthM: 5.60,
+    halfLengthM: 2.80,
+    widthM: 2.12,
+    wheelbaseM: 3.35,
+    minSpeedMps: 10.4,
+    maxSpeedMps: 16.4,
+    accelMps2: 3.6,
+    decelMps2: 7.2,
+    heavyOnly: false,
+    preferRightmost: false,
+    civilianColors: false,
+    shadowScaleX: 2.60,
+    shadowScaleZ: 6.10,
+    lightPoolScaleX: 5.2,
+    lightPoolScaleZ: 16.0,
+    lightPoolForwardBias: 2.55,
+    bodyRollFactor: 0.014,
+  },
+  {
+    classId: VEHICLE_CLASS_SEDAN,
+    name: 'NYC_CivilianSedan',
+    glbUrl: './assets/vehicles/nyc_civilian_sedan.glb',
+    capacity: POOL_SEDAN_COUNT,
+    lengthM: 4.65,
+    halfLengthM: 2.33,
+    widthM: 1.88,
+    wheelbaseM: 2.76,
+    minSpeedMps: 9.8,
+    maxSpeedMps: 15.4,
+    accelMps2: 3.8,
+    decelMps2: 7.4,
+    heavyOnly: false,
+    preferRightmost: false,
+    civilianColors: true,
+    shadowScaleX: 2.24,
+    shadowScaleZ: 5.10,
+    lightPoolScaleX: 4.7,
+    lightPoolScaleZ: 14.2,
+    lightPoolForwardBias: 2.2,
+    bodyRollFactor: 0.011,
+  },
+  {
+    classId: VEHICLE_CLASS_SUV,
+    name: 'NYC_CivilianSUV',
+    glbUrl: './assets/vehicles/nyc_civilian_suv.glb',
+    capacity: POOL_SUV_COUNT,
+    lengthM: 4.85,
+    halfLengthM: 2.43,
+    widthM: 1.98,
+    wheelbaseM: 2.92,
+    minSpeedMps: 9.6,
+    maxSpeedMps: 15.0,
+    accelMps2: 3.6,
+    decelMps2: 7.1,
+    heavyOnly: false,
+    preferRightmost: false,
+    civilianColors: true,
+    shadowScaleX: 2.38,
+    shadowScaleZ: 5.35,
+    lightPoolScaleX: 4.9,
+    lightPoolScaleZ: 14.8,
+    lightPoolForwardBias: 2.35,
+    bodyRollFactor: 0.013,
+  },
+  {
+    classId: VEHICLE_CLASS_HATCH,
+    name: 'NYC_CivilianHatchback',
+    glbUrl: './assets/vehicles/nyc_civilian_hatch.glb',
+    capacity: POOL_HATCH_COUNT,
+    lengthM: 4.35,
+    halfLengthM: 2.18,
+    widthM: 1.84,
+    wheelbaseM: 2.62,
+    minSpeedMps: 9.8,
+    maxSpeedMps: 15.2,
+    accelMps2: 3.9,
+    decelMps2: 7.6,
+    heavyOnly: false,
+    preferRightmost: false,
+    civilianColors: true,
+    shadowScaleX: 2.18,
+    shadowScaleZ: 4.80,
+    lightPoolScaleX: 4.6,
+    lightPoolScaleZ: 13.6,
+    lightPoolForwardBias: 2.1,
+    bodyRollFactor: 0.011,
   },
 ] as const;
 
@@ -319,6 +479,7 @@ interface TrafficLane {
 interface VehicleAgent {
   id: number;
   classId: number;
+  readonly colorIdx: number;
   active: boolean;
   laneIdx: number;
   laneDist: number;
@@ -2352,26 +2513,46 @@ function buildSculptedLodVehicleAsset(
 ): ExtractedVehicleAsset {
   let geometry: THREE.BufferGeometry;
   let fallbackHex: number;
+  let atlasClassId: number = spec.classId;
   switch (spec.classId) {
     case VEHICLE_CLASS_BUS:
       geometry = buildMtaBusGeometry();
       fallbackHex = 0xeef2f7;
+      atlasClassId = VEHICLE_CLASS_BUS;
       break;
     case VEHICLE_CLASS_NYPD:
       geometry = buildNypdInterceptorGeometry();
       fallbackHex = 0xf2f5fa;
+      atlasClassId = VEHICLE_CLASS_NYPD;
       break;
-    case VEHICLE_CLASS_TRUCK:
+    case VEHICLE_CLASS_VAN:
+    case VEHICLE_CLASS_AMBULANCE:
       geometry = buildBoxTruckGeometry();
-      fallbackHex = 0xd6dce4;
+      geometry.scale(0.84, 0.72, spec.lengthM / 7.8);
+      fallbackHex = spec.classId === VEHICLE_CLASS_AMBULANCE ? 0xf2f5fa : 0xe4e9f0;
+      atlasClassId = VEHICLE_CLASS_TRUCK;
+      break;
+    case VEHICLE_CLASS_SUV:
+      geometry = buildNypdInterceptorGeometry();
+      geometry.scale(spec.widthM / 1.95, 0.96, spec.lengthM / 5.0);
+      fallbackHex = 0x56606e;
+      atlasClassId = VEHICLE_CLASS_CAB;
+      break;
+    case VEHICLE_CLASS_SEDAN:
+    case VEHICLE_CLASS_HATCH:
+      geometry = buildYellowCabGeometry();
+      geometry.scale(spec.widthM / 1.88, 0.95, spec.lengthM / 4.76);
+      fallbackHex = 0xb8c0cc;
+      atlasClassId = VEHICLE_CLASS_CAB;
       break;
     default:
       geometry = buildYellowCabGeometry();
       fallbackHex = 0xf7b808;
+      atlasClassId = VEHICLE_CLASS_CAB;
       break;
   }
 
-  const atlas = buildVehiclePbrAtlas(spec.classId, texSize);
+  const atlas = spec.civilianColors ? null : buildVehiclePbrAtlas(atlasClassId, texSize);
   const ownedTextures: THREE.Texture[] = [];
   if (atlas) {
     ownedTextures.push(atlas.albedo, atlas.normal, atlas.roughMetal, atlas.emissive);
@@ -2395,9 +2576,9 @@ function buildSculptedLodVehicleAsset(
 
   const materials: THREE.Material[] = [bodyMat];
   const ownedMaterials: THREE.Material[] = [bodyMat];
-  const emissiveEntries: TunedEmissiveMat[] = [
-    { material: bodyMat, role: 'atlas', baseIntensity: 1.45 },
-  ];
+  const emissiveEntries: TunedEmissiveMat[] = atlas
+    ? [{ material: bodyMat, role: 'atlas', baseIntensity: 1.45 }]
+    : [];
   const surfaceEntries: TunedSurfaceMat[] = [
     {
       material: bodyMat,
@@ -2433,6 +2614,11 @@ function buildSculptedLodVehicleAsset(
         lastFrame: 0,
       };
     }
+  } else if (spec.classId === VEHICLE_CLASS_SUV) {
+    // Strip NYPD lightbar group 1 on procedural SUV fallback until GLB arrives
+    if (geometry.groups.length > 1) {
+      geometry.groups = [geometry.groups[0]];
+    }
   }
 
   return {
@@ -2443,6 +2629,153 @@ function buildSculptedLodVehicleAsset(
     emissiveEntries,
     surfaceEntries,
     strobeController,
+  };
+}
+
+/**
+ * Extracts a single merged BufferGeometry + single tuned PBR MeshStandardMaterial
+ * from a pre-baked Sketchfab NYC vehicle GLB (1 draw call per vehicle class!).
+ */
+function extractGlbVehicleAsset(gltf: GLTF, spec: VehicleClassSpec): ExtractedVehicleAsset | null {
+  gltf.scene.updateMatrixWorld(true);
+
+  const sourceMeshes: THREE.Mesh[] = [];
+  gltf.scene.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry && mesh.geometry.getAttribute('position')) {
+        sourceMeshes.push(mesh);
+      }
+    }
+  });
+  if (sourceMeshes.length === 0) return null;
+
+  const bakedGeoms: THREE.BufferGeometry[] = [];
+  let primaryMat: THREE.Material | null = null;
+  const unusedMatSet = new Set<THREE.Material>();
+
+  for (let i = 0; i < sourceMeshes.length; i++) {
+    const m = sourceMeshes[i];
+    const g = m.geometry.clone();
+    g.applyMatrix4(m.matrixWorld);
+    if (!g.getAttribute('normal')) g.computeVertexNormals();
+    bakedGeoms.push(g);
+
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (let k = 0; k < mats.length; k++) {
+      const mat = mats[k];
+      if (!mat) continue;
+      if (!primaryMat) primaryMat = mat;
+      else if (mat !== primaryMat) unusedMatSet.add(mat);
+    }
+    m.geometry.dispose();
+  }
+
+  let geometry: THREE.BufferGeometry;
+  if (bakedGeoms.length === 1) {
+    geometry = bakedGeoms[0];
+  } else {
+    // Normalize attribute set before merging defensive multi-part fallback
+    const nonIndexed = bakedGeoms.map((bg) => {
+      const ni = bg.index ? bg.toNonIndexed() : bg;
+      const keep = new Set(['position', 'normal', 'uv']);
+      for (const attr of Object.keys(ni.attributes)) {
+        if (!keep.has(attr)) ni.deleteAttribute(attr);
+      }
+      return ni;
+    });
+    const merged = mergeGeometries(nonIndexed, false);
+    for (let i = 0; i < nonIndexed.length; i++) nonIndexed[i].dispose();
+    for (let i = 0; i < bakedGeoms.length; i++) {
+      if (bakedGeoms[i] !== nonIndexed[i]) bakedGeoms[i].dispose();
+    }
+    if (!merged) return null;
+    geometry = merged;
+  }
+
+  // Ensure vertex colors don't accidentally multiply albedo dark
+  if (geometry.getAttribute('color')) {
+    geometry.deleteAttribute('color');
+  }
+  geometry.clearGroups();
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  // Dispose any secondary materials from unused sub-meshes
+  for (const um of unusedMatSet) {
+    um.dispose();
+  }
+
+  let stdMat: THREE.MeshStandardMaterial;
+  if (primaryMat && (primaryMat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+    stdMat = primaryMat as THREE.MeshStandardMaterial;
+  } else {
+    if (primaryMat) primaryMat.dispose();
+    stdMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.28,
+      metalness: 0.2,
+    });
+  }
+
+  stdMat.name = `${spec.name}_Sketchfab_PBR`;
+  stdMat.color.setHex(0xffffff);
+  stdMat.envMapIntensity = 1.25;
+  stdMat.transparent = false;
+  stdMat.opacity = 1.0;
+  stdMat.depthWrite = true;
+  stdMat.side = THREE.FrontSide;
+
+  // Collect & upgrade all unique textures owned by this single baked PBR material
+  const texSet = new Set<THREE.Texture>();
+  const maybeTex: Array<THREE.Texture | null | undefined> = [
+    stdMat.map,
+    stdMat.roughnessMap,
+    stdMat.metalnessMap,
+    stdMat.normalMap,
+    stdMat.aoMap,
+    stdMat.emissiveMap,
+  ];
+  for (let i = 0; i < maybeTex.length; i++) {
+    const tex = maybeTex[i];
+    if (tex) {
+      tex.anisotropy = 4;
+      texSet.add(tex);
+    }
+  }
+  const ownedTextures = Array.from(texSet);
+
+  const emissiveEntries: TunedEmissiveMat[] = [];
+  if (stdMat.emissiveMap) {
+    stdMat.emissive.setHex(0xffffff);
+    stdMat.emissiveIntensity = 1.15;
+    emissiveEntries.push({
+      material: stdMat,
+      role: 'atlas',
+      baseIntensity:
+        spec.classId === VEHICLE_CLASS_NYPD || spec.classId === VEHICLE_CLASS_AMBULANCE
+          ? 1.95
+          : 1.55,
+    });
+  }
+
+  const surfaceEntries: TunedSurfaceMat[] = [
+    {
+      material: stdMat,
+      baseRoughness: stdMat.roughness,
+      baseEnvMapIntensity: stdMat.envMapIntensity,
+    },
+  ];
+
+  stdMat.needsUpdate = true;
+
+  return {
+    geometry,
+    materials: [stdMat],
+    ownedMaterials: [stdMat],
+    ownedTextures,
+    emissiveEntries,
+    surfaceEntries,
   };
 }
 
@@ -2569,8 +2902,14 @@ export class TrafficSystem {
   private initialized = false;
   private disposed = false;
 
-  // 4 GPU InstancedMesh pools (Cabs, Buses, NYPD, Trucks) + Ground Shadow & Light Pools
-  private readonly vehicleMeshes: Array<THREE.InstancedMesh | null> = [null, null, null, null];
+  // 8 GPU InstancedMesh pools (Taxi, Bus, NYPD, Van, Ambulance, Sedan, SUV, Hatch) + Ground Shadow & Light Pools
+  private readonly vehicleMeshes: Array<THREE.InstancedMesh | null> = new Array<THREE.InstancedMesh | null>(
+    VEHICLE_CLASS_COUNT
+  ).fill(null);
+  private readonly classAssets: Array<ExtractedVehicleAsset | null> = new Array<ExtractedVehicleAsset | null>(
+    VEHICLE_CLASS_COUNT
+  ).fill(null);
+  private readonly glbLoaded: boolean[] = new Array<boolean>(VEHICLE_CLASS_COUNT).fill(false);
   private readonly activeCountPerClass = new Int32Array(VEHICLE_CLASS_COUNT);
   private readonly simActivePerClass = new Int32Array(VEHICLE_CLASS_COUNT);
   private readonly classBudget = new Int32Array(VEHICLE_CLASS_COUNT);
@@ -2655,6 +2994,7 @@ export class TrafficSystem {
         const agent: VehicleAgent = {
           id,
           classId: c,
+          colorIdx: ((seed >>> 4) % NYC_CIVILIAN_PALETTE.length),
           active: false,
           laneIdx: -1,
           laneDist: 0,
@@ -2741,7 +3081,8 @@ export class TrafficSystem {
       return;
     }
 
-    // Distribute proportionally preserving authentic NYC mix (53.3% Cab, 15% Bus, 13.3% NYPD, 18.3% Truck)
+    // Distribute proportionally across all 8 authentic NYC vehicle classes
+    // (Cab 26.7%, Bus 9.3%, NYPD 7.3%, Van 10.7%, Ambulance 4.7%, Sedan 16%, SUV 14%, Hatch 11.3%)
     let assigned = 0;
     for (let c = 1; c < VEHICLE_CLASS_COUNT; c++) {
       const cap = VEHICLE_SPECS[c].capacity;
@@ -2831,10 +3172,10 @@ export class TrafficSystem {
   }
 
   /**
-   * Builds all 4 sculpted, beveled Film-Reference GPU-instanced LOD vehicle pools
-   * (~306-378 tris/vehicle, 1-2 draw calls per class, `castShadow = false`,
-   * `receiveShadow = true`) with procedural PBR atlases + underbody contact AO
-   * shadow discs & dusk/night headlight/taillight road glow pools.
+   * Boots immediately with 8 sculpted procedural LOD GPU-instanced vehicle pools
+   * (zero startup freeze!), then concurrently streams all 8 CC-BY Sketchfab NYC
+   * vehicle GLBs (`./assets/vehicles/*.glb`) via `GLTFLoader` and hot-swaps each
+   * class cleanly into 1 single mesh / 1 single material (= 8 draw calls total!).
    */
   async init(): Promise<void> {
     if (this.initialized || this.disposed) return;
@@ -2844,10 +3185,8 @@ export class TrafficSystem {
     for (let c = 0; c < VEHICLE_CLASS_COUNT; c++) {
       const spec = VEHICLE_SPECS[c];
       const asset = buildSculptedLodVehicleAsset(spec, texSize);
+      this.classAssets[c] = asset;
 
-      this.ownedGeometries.push(asset.geometry);
-      for (const m of asset.ownedMaterials) this.ownedMaterials.push(m);
-      for (const t of asset.ownedTextures) this.ownedTextures.push(t);
       for (const e of asset.emissiveEntries) this.emissiveMats.push(e);
       for (const s of asset.surfaceEntries) this.surfaceMats.push(s);
       if (asset.strobeController) {
@@ -2867,6 +3206,18 @@ export class TrafficSystem {
       instMesh.receiveShadow = true;
       instMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
+      // Pre-allocate instanceColor buffer on civilian classes so USE_INSTANCING_COLOR compiles
+      // once on frame 1 (zero shader-recompile stutter when Sketchfab GLBs hot-swap in!)
+      if (spec.civilianColors) {
+        for (let i = 0; i < spec.capacity; i++) {
+          instMesh.setColorAt(i, WHITE_INSTANCE_COLOR);
+        }
+        if (instMesh.instanceColor) {
+          instMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+          instMesh.instanceColor.needsUpdate = true;
+        }
+      }
+
       this.vehicleMeshes[c] = instMesh;
       this.group.add(instMesh);
     }
@@ -2882,6 +3233,124 @@ export class TrafficSystem {
       this.hasPendingInitialSpawn = false;
       this.populateInitialVehicles(this.lastRebuildPlayerPos);
     }
+
+    // Stream all 8 verified CC-BY Sketchfab NYC Vehicle GLBs concurrently (non-blocking!)
+    void this.loadSketchfabVehicleFleet();
+  }
+
+  private async loadSketchfabVehicleFleet(): Promise<void> {
+    if (this.disposed) return;
+    const loader = new GLTFLoader();
+
+    const tasks = VEHICLE_SPECS.map(async (spec) => {
+      try {
+        const gltf = await loader.loadAsync(spec.glbUrl);
+        if (this.disposed) {
+          this.disposeGltfScene(gltf.scene);
+          return;
+        }
+        const extracted = extractGlbVehicleAsset(gltf, spec);
+        if (!extracted) return;
+        if (this.disposed) {
+          this.disposeVehicleAsset(extracted);
+          return;
+        }
+        this.hotSwapVehicleClassAsset(spec.classId, extracted);
+      } catch (err) {
+        // Keep sculpted procedural LOD fallback seamlessly if GLB is unavailable
+        console.warn(`[TrafficSystem] Fallback kept for ${spec.name} (${spec.glbUrl}):`, err);
+      }
+    });
+
+    await Promise.allSettled(tasks);
+  }
+
+  private hotSwapVehicleClassAsset(classId: number, nextAsset: ExtractedVehicleAsset): void {
+    const instMesh = this.vehicleMeshes[classId];
+    if (!instMesh || this.disposed) {
+      this.disposeVehicleAsset(nextAsset);
+      return;
+    }
+
+    const prevAsset = this.classAssets[classId];
+
+    // Hot-swap single merged BufferGeometry & single PBR Material cleanly (1 draw call!)
+    const matArg: THREE.Material | THREE.Material[] =
+      nextAsset.materials.length === 1 ? nextAsset.materials[0] : nextAsset.materials;
+    instMesh.geometry = nextAsset.geometry;
+    instMesh.material = matArg;
+    instMesh.castShadow = false;
+    instMesh.receiveShadow = true;
+    instMesh.frustumCulled = false;
+
+    this.classAssets[classId] = nextAsset;
+    this.glbLoaded[classId] = true;
+
+    // Clear NYPD procedural strobe controller once replaced by the single-material Charger GLB
+    if (prevAsset && prevAsset.strobeController && this.nypdStrobe === prevAsset.strobeController) {
+      this.nypdStrobe = null;
+    }
+    if (nextAsset.strobeController) {
+      this.nypdStrobe = nextAsset.strobeController;
+    }
+
+    // Rebuild dynamic emissive & wetness-response material handle lists cleanly (no stale refs!)
+    this.rebuildActiveMaterialHandles();
+
+    // Dispose superseded procedural fallback GPU resources cleanly
+    if (prevAsset) {
+      this.disposeVehicleAsset(prevAsset);
+    }
+
+    // Force immediate wetness / sun / night emissive sync on next frame
+    this.lastNightEmissive = -1;
+  }
+
+  private rebuildActiveMaterialHandles(): void {
+    this.emissiveMats.length = 0;
+    this.surfaceMats.length = 0;
+    for (let c = 0; c < VEHICLE_CLASS_COUNT; c++) {
+      const asset = this.classAssets[c];
+      if (!asset) continue;
+      for (let i = 0; i < asset.emissiveEntries.length; i++) {
+        this.emissiveMats.push(asset.emissiveEntries[i]);
+      }
+      for (let i = 0; i < asset.surfaceEntries.length; i++) {
+        this.surfaceMats.push(asset.surfaceEntries[i]);
+      }
+    }
+  }
+
+  private disposeVehicleAsset(asset: ExtractedVehicleAsset): void {
+    asset.geometry.dispose();
+    for (let i = 0; i < asset.ownedMaterials.length; i++) {
+      asset.ownedMaterials[i].dispose();
+    }
+    for (let i = 0; i < asset.ownedTextures.length; i++) {
+      asset.ownedTextures[i].dispose();
+    }
+  }
+
+  private disposeGltfScene(root: THREE.Object3D): void {
+    const mats = new Set<THREE.Material>();
+    const texs = new Set<THREE.Texture>();
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mList) {
+          if (!m) continue;
+          mats.add(m);
+          const std = m as THREE.MeshStandardMaterial;
+          for (const t of [std.map, std.roughnessMap, std.metalnessMap, std.normalMap, std.aoMap, std.emissiveMap]) {
+            if (t) texs.add(t);
+          }
+        }
+      }
+    });
+    for (const m of mats) m.dispose();
+    for (const t of texs) t.dispose();
   }
 
   private buildGroundDecalPools(): void {
@@ -3855,8 +4324,8 @@ export class TrafficSystem {
       }
       if (blocked) continue;
 
-      // Place vehicle cleanly grounded at terrain.getHeight(x, z) + 0.16!
-      const gy = this.terrain.getHeight(sx, sz) + GROUND_Y_OFFSET_M;
+      // Place vehicle with tires flush on exact street asphalt elevation!
+      const gy = this.terrain.getHeight(sx, sz) + getRoadSurfaceYOffset(lane.roadClass);
       const targetSpeed = Math.min(
         lane.speedLimit,
         spec.minSpeedMps + (spec.maxSpeedMps - spec.minSpeedMps) * nextRng01(agent)
@@ -3979,9 +4448,9 @@ export class TrafficSystem {
         continue;
       }
 
-      // Ground accurately to `terrain.getHeight(x, z) + 0.16` with smooth slope pitch & body roll
+      // Ground tires flush on Manhattan street asphalt with smooth slope pitch & body roll
       const groundH = this.terrain.getHeight(agent.x, agent.z);
-      agent.y = groundH + GROUND_Y_OFFSET_M;
+      agent.y = groundH + getRoadSurfaceYOffset(lane.roadClass);
 
       const targetYaw = Math.atan2(-agent.dirX, -agent.dirZ);
       const yawDelta = wrapAngleDelta(targetYaw - agent.yaw);
@@ -4634,17 +5103,23 @@ export class TrafficSystem {
 
       const spec = VEHICLE_SPECS[c];
 
-      // 1. Upload vehicle 3D transform matrix
+      // 1. Upload vehicle 3D transform matrix (+ civilian paint color variation)
       pos.set(agent.x, agent.y, agent.z);
       euler.set(agent.pitch, agent.yaw, agent.roll, 'YXZ');
       quat.setFromEuler(euler);
       scale.set(1, 1, 1);
       mat4.compose(pos, quat, scale);
       mesh.setMatrixAt(slot, mat4);
+      if (spec.civilianColors) {
+        mesh.setColorAt(
+          slot,
+          this.glbLoaded[c] ? NYC_CIVILIAN_PALETTE[agent.colorIdx] : WHITE_INSTANCE_COLOR
+        );
+      }
 
       // 2. Upload grounded underbody contact AO shadow quad (clears elevated avenue/highway paint cleanly)
       if (this.shadowMesh) {
-        pos.set(agent.x, agent.y + 0.044, agent.z);
+        pos.set(agent.x, agent.y + 0.028, agent.z);
         euler.set(agent.pitch, agent.yaw, 0, 'YXZ');
         quat.setFromEuler(euler);
         scale.set(spec.shadowScaleX, 1, spec.shadowScaleZ);
@@ -4657,7 +5132,7 @@ export class TrafficSystem {
         const fwdBias = spec.lightPoolForwardBias;
         pos.set(
           agent.x + agent.dirX * fwdBias,
-          agent.y + 0.058,
+          agent.y + 0.042,
           agent.z + agent.dirZ * fwdBias
         );
         euler.set(agent.pitch, agent.yaw, 0, 'YXZ');
@@ -4677,6 +5152,9 @@ export class TrafficSystem {
       if (!mesh) continue;
       mesh.count = this.activeCountPerClass[c];
       mesh.instanceMatrix.needsUpdate = true;
+      if (VEHICLE_SPECS[c].civilianColors && mesh.instanceColor) {
+        mesh.instanceColor.needsUpdate = true;
+      }
     }
 
     if (this.shadowMesh) {
@@ -4725,6 +5203,12 @@ export class TrafficSystem {
         m.dispose();
         this.vehicleMeshes[c] = null;
       }
+      const asset = this.classAssets[c];
+      if (asset) {
+        this.disposeVehicleAsset(asset);
+        this.classAssets[c] = null;
+      }
+      this.glbLoaded[c] = false;
     }
 
     if (this.shadowMesh) {
