@@ -1451,9 +1451,11 @@ export class SoundEngine {
     );
 
     if (this.musicCalmGain && this.musicSwingGain) {
-      const musicPhase = this.musicIntensity * Math.PI * 0.5;
-      const calmGain = this.musicIntensity >= 0.9999 ? 0 : Math.cos(musicPhase);
-      const swingGain = this.musicIntensity <= 0.0001 ? 0 : Math.sin(musicPhase);
+      // Phase-locked additive crossfade: Swing embeds Calm's exact E-piano & lo-fi drums,
+      // so (1 - t) + t = 1.0 keeps shared elements at unity gain with zero midpoint swell!
+      const t = this.musicIntensity;
+      const calmGain = t >= 0.9999 ? 0 : 1 - t;
+      const swingGain = t <= 0.0001 ? 0 : t;
       safeSetTarget(this.musicCalmGain.gain, calmGain, now, 0.045);
       safeSetTarget(this.musicSwingGain.gain, swingGain, now, 0.045);
     }
@@ -1523,13 +1525,13 @@ export class SoundEngine {
     musicBusGain.gain.value = 0; // Ramps cleanly up to MUSIC_BUS_VOLUME once both layers start
     musicBusGain.connect(masterGain);
 
-    const initialPhase = this.musicIntensity * Math.PI * 0.5;
+    const tInit = this.musicIntensity;
     const musicCalmGain = ctx.createGain();
-    musicCalmGain.gain.value = Math.cos(initialPhase);
+    musicCalmGain.gain.value = 1 - tInit;
     musicCalmGain.connect(musicBusGain);
 
     const musicSwingGain = ctx.createGain();
-    musicSwingGain.gain.value = Math.sin(initialPhase);
+    musicSwingGain.gain.value = tInit;
     musicSwingGain.connect(musicBusGain);
 
     this.compressor = compressor;
@@ -1872,9 +1874,9 @@ export class SoundEngine {
       const now = ctx.currentTime;
       const t0 = now + MUSIC_START_OFFSET_S;
 
-      const phase = this.musicIntensity * Math.PI * 0.5;
-      const initCalm = this.musicIntensity >= 0.9999 ? 0 : Math.cos(phase);
-      const initSwing = this.musicIntensity <= 0.0001 ? 0 : Math.sin(phase);
+      const tStart = this.musicIntensity;
+      const initCalm = tStart >= 0.9999 ? 0 : 1 - tStart;
+      const initSwing = tStart <= 0.0001 ? 0 : tStart;
 
       this.musicCalmGain.gain.cancelScheduledValues(now);
       this.musicCalmGain.gain.setValueAtTime(initCalm, now);

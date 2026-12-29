@@ -619,7 +619,7 @@ async function bootstrap(): Promise<void> {
 
   // 9. Expose Automation / Robot-Swinger Debug API
   window.__SUPER_HERO_NYC__ = {
-    version: '2.2.0',
+    version: '2.3.0',
     isReady: () => worldReady && streamer.getLoadedTileCount() > 0,
     startNow: () => {
       playing = true;
