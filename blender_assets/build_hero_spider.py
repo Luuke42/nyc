@@ -29,6 +29,7 @@ import math
 import os
 import struct
 import sys
+import tempfile
 
 import bmesh
 import bpy
@@ -172,13 +173,51 @@ def _smooth_periodic_noise(u: np.ndarray, v: np.ndarray, grid: int, seed: int) -
     )
 
 
-def _pack_blender_image(name: str, rgba: np.ndarray, colorspace: str = "sRGB"):
-    h, w, _ = rgba.shape
-    img = bpy.data.images.new(name, width=w, height=h, alpha=False, float_buffer=False)
-    img.colorspace_settings.name = colorspace
-    img.pixels.foreach_set(np.clip(rgba, 0.0, 1.0).astype(np.float32).ravel())
-    img.pack()
-    return img
+def _pack_blender_image(
+    name: str,
+    rgba: np.ndarray,
+    colorspace: str = "sRGB",
+    img_format: str = "PNG",
+    jpeg_quality: int = 90,
+):
+    """
+    Encode NumPy float32 RGBA array (bottom-to-top Blender UV convention) directly via Pillow
+    into an exact 8-bit RGB packed Blender image with zero color-management distortion:
+    - img_format='PNG'  -> 100% lossless optimized RGB PNG for razor-crisp artifact-free Normal Maps!
+    - img_format='JPEG' -> High-quality 4:4:4 RGB JPEG (subsampling=0 -> zero crimson/black chroma bleed!)
+    Exporting with `export_image_format='AUTO'` preserves each packed image's exact PNG/JPEG codec.
+    """
+    from PIL import Image
+
+    # Flip vertically: NumPy array is bottom-to-top (v=0 at row 0), PIL image is top-to-bottom
+    rgb_u8 = np.rint(np.clip(rgba[::-1, :, :3], 0.0, 1.0) * 255.0).astype(np.uint8)
+    pil_img = Image.fromarray(rgb_u8, mode="RGB")
+
+    ext = ".png" if img_format == "PNG" else ".jpg"
+    tmp_dir = tempfile.mkdtemp(prefix="hero_tex_")
+    tmp_path = os.path.join(tmp_dir, f"{name}{ext}")
+    try:
+        if img_format == "PNG":
+            pil_img.save(tmp_path, format="PNG", optimize=True, compress_level=9)
+        else:
+            pil_img.save(tmp_path, format="JPEG", quality=jpeg_quality, optimize=True, subsampling=0)
+
+        img = bpy.data.images.load(tmp_path, check_existing=False)
+        img.name = name
+        img.colorspace_settings.name = colorspace
+        img.pack()
+        return img
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        if os.path.isdir(tmp_dir):
+            try:
+                os.rmdir(tmp_dir)
+            except OSError:
+                pass
 
 
 def _build_pbr_material_nodes(
@@ -193,12 +232,14 @@ def _build_pbr_material_nodes(
     emissive_strength: float = 0.0,
     use_vertex_color: bool = True,
     specular_ior_level: float = 0.5,
+    color_format: str = "JPEG",
+    rm_format: str = "JPEG",
 ):
     """
     Construct a Blender 5.3 Principled BSDF material exporting clean glTF 2.0 PBR:
     - Albedo (optional Multiply with `Col` vertex-color AO -> glTF `COLOR_0`)
     - Packed ORM image (G=Roughness, B=Metallic -> single glTF `metallicRoughnessTexture`)
-    - Crisp Sobel Tangent Normal Map
+    - 100% LOSSLESS PNG Sobel Tangent Normal Map (zero JPEG compression blockiness!)
     - Optional Emissive Map
     - Backface culling enabled for Quest 3S / Adreno 740 fill-rate efficiency
     """
@@ -222,7 +263,7 @@ def _build_pbr_material_nodes(
     tex_coord.location = (-740, 0)
 
     # 1. Albedo (+ optional Vertex Color AO multiply -> glTF COLOR_0)
-    alb_img = _pack_blender_image(f"{name}_alb", alb_rgba, "sRGB")
+    alb_img = _pack_blender_image(f"{name}_alb", alb_rgba, "sRGB", img_format=color_format, jpeg_quality=90)
     alb_tex = nodes.new("ShaderNodeTexImage")
     alb_tex.image = alb_img
     alb_tex.location = (-420, 280)
@@ -249,7 +290,7 @@ def _build_pbr_material_nodes(
     rm_rgba[..., 0] = 1.0
     rm_rgba[..., 1] = np.clip(rough_2d, 0.04, 0.98)
     rm_rgba[..., 2] = np.clip(metal_2d, 0.0, 1.0)
-    rm_img = _pack_blender_image(f"{name}_rm", rm_rgba, "Non-Color")
+    rm_img = _pack_blender_image(f"{name}_rm", rm_rgba, "Non-Color", img_format=rm_format, jpeg_quality=90)
     rm_tex = nodes.new("ShaderNodeTexImage")
     rm_tex.image = rm_img
     rm_tex.location = (-420, 0)
@@ -261,9 +302,9 @@ def _build_pbr_material_nodes(
     links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
     links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
 
-    # 3. Tangent Normal Map
+    # 3. 100% LOSSLESS PNG Tangent Normal Map (zero 8x8 DCT blockiness!)
     norm_rgba = _height_to_normal_rgba(height_2d, strength=normal_strength)
-    nrm_img = _pack_blender_image(f"{name}_nrm", norm_rgba, "Non-Color")
+    nrm_img = _pack_blender_image(f"{name}_nrm", norm_rgba, "Non-Color", img_format="PNG")
     nrm_tex = nodes.new("ShaderNodeTexImage")
     nrm_tex.image = nrm_img
     nrm_tex.location = (-420, -280)
@@ -277,7 +318,7 @@ def _build_pbr_material_nodes(
 
     # 4. Optional Emissive Map
     if emissive_rgba is not None and emissive_strength > 0.001:
-        emi_img = _pack_blender_image(f"{name}_emi", emissive_rgba, "sRGB")
+        emi_img = _pack_blender_image(f"{name}_emi", emissive_rgba, "sRGB", img_format=color_format, jpeg_quality=92)
         emi_tex = nodes.new("ShaderNodeTexImage")
         emi_tex.image = emi_img
         emi_tex.location = (-420, -560)
@@ -481,35 +522,50 @@ def _make_hero_navy_tech_material():
 
 
 def _make_hero_carbon_trim_material():
-    """256px Satin-Matte 2x2 Woven Carbon Fiber (`hero_carbon_trim`) for eye frames, piping & soles."""
-    S = 256
+    """512px Satin 2x2 Diagonal Woven Carbon Fiber (`hero_carbon_trim`) with lossless PNG normal map."""
+    S = 512
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
     u = xx / S
     v = yy / S
 
-    # True 2x2 diagonal twill carbon weave
-    gx = u * 32.0
-    gy = v * 32.0
+    # True 2x2 diagonal twill carbon weave (48x48 interlaced carbon tows + intra-tow micro-filaments!)
+    n_tows = 48.0
+    gx = u * n_tows
+    gy = v * n_tows
     ix = np.floor(gx).astype(np.int32)
     iy = np.floor(gy).astype(np.int32)
     fx = gx - ix
     fy = gy - iy
     warp_on_top = (((ix + iy) % 4) < 2).astype(np.float32)
-    dome_x = np.sin(fx * math.pi)
-    dome_y = np.sin(fy * math.pi)
-    fiber = warp_on_top * (0.45 + 0.55 * dome_x) + (1.0 - warp_on_top) * (0.45 + 0.55 * dome_y)
-    # Subtle weave brightness contrast between warp and weft directions
-    aniso = warp_on_top * 1.0 + (1.0 - warp_on_top) * 0.78
+
+    # Smooth arched tow cross-section + crisp tow-gap micro-recess + fine parallel carbon filaments
+    dome_x = np.sin(fx * math.pi) ** 0.72
+    dome_y = np.sin(fy * math.pi) ** 0.72
+    fil_x = 0.5 + 0.5 * np.sin(fy * 6.0 * 2.0 * math.pi)
+    fil_y = 0.5 + 0.5 * np.sin(fx * 6.0 * 2.0 * math.pi)
+    edge_gap = (
+        np_smoothstep(0.0, 0.08, fx)
+        * np_smoothstep(0.0, 0.08, 1.0 - fx)
+        * np_smoothstep(0.0, 0.08, fy)
+        * np_smoothstep(0.0, 0.08, 1.0 - fy)
+    )
+    fiber = warp_on_top * (0.42 + 0.50 * dome_x + 0.08 * fil_x) + (1.0 - warp_on_top) * (0.42 + 0.50 * dome_y + 0.08 * fil_y)
+    fiber *= (0.72 + 0.28 * edge_gap)
+
+    # Crisp anisotropic reflectance contrast between warp and weft tows
+    aniso = warp_on_top * 1.04 + (1.0 - warp_on_top) * 0.74
+    var = _smooth_periodic_noise(u, v, 16, seed=4203)
 
     alb = np.ones((S, S, 4), dtype=np.float32)
-    val = 0.036 + 0.032 * fiber * aniso
-    alb[..., 0] = val * 0.96
+    val = (0.032 + 0.036 * fiber * aniso) * (0.94 + 0.12 * var)
+    alb[..., 0] = val * 0.95
     alb[..., 1] = val * 1.00
-    alb[..., 2] = val * 1.14
+    alb[..., 2] = val * 1.15
 
-    rough = np.clip(0.32 - 0.10 * warp_on_top * dome_x + 0.06 * (1.0 - fiber), 0.18, 0.44)
-    metal = np.clip(0.24 + 0.16 * fiber * aniso, 0.15, 0.48)
-    height = 0.25 * fiber
+    # Calibrated around PS5 satin carbon fiber mean roughness=0.34, metallic=0.28
+    rough = np.clip(0.37 - 0.11 * warp_on_top * dome_x - 0.04 * (1.0 - warp_on_top) * dome_y + 0.09 * (1.0 - edge_gap), 0.20, 0.48)
+    metal = np.clip(0.20 + 0.16 * fiber * aniso, 0.14, 0.42)
+    height = 0.34 * fiber + 0.06 * edge_gap
 
     return _build_pbr_material_nodes(
         "hero_carbon_trim",
@@ -517,36 +573,56 @@ def _make_hero_carbon_trim_material():
         rough_2d=rough,
         metal_2d=metal,
         height_2d=height,
-        normal_strength=1.25,
-        normal_scale=0.58,
+        normal_strength=1.45,
+        normal_scale=0.72,
         use_vertex_color=True,
-        specular_ior_level=0.52,
+        specular_ior_level=0.55,
     )
 
 
 def _make_hero_white_emblem_material():
     """
-    256px Crisp Pearlescent Armored Composite (`hero_white_emblem`):
-    High-contrast bright pearl-white with subtle directional ceramic-carbon micro-sheen.
-    Low metallic (0.14) ensures crisp luminous white from EVERY lighting angle!
+    512px Molded Satin-Gloss White Carbon-Ceramic Advanced Suit 2.0 Spider Composite (`hero_white_emblem`):
+    - High-contrast luminous pearl-white with crisp woven carbon-ceramic diagonal micro-twill
+    - Subtle micro-beveled armor composite weave & pearl micro-flake variation
+    - Calibrated around roughness ~0.28, metallic ~0.08 + lossless PNG normal map!
     """
-    S = 256
+    S = 512
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
     u = xx / S
     v = yy / S
 
-    micro = 0.5 + 0.5 * np.sin((u * 64.0 + v * 64.0) * 2.0 * math.pi)
-    grain = _smooth_periodic_noise(u, v, 32, seed=4204)
+    # Fine 64x64 2x2 diagonal woven carbon-ceramic composite micro-twill
+    n_twill = 64.0
+    gx = u * n_twill
+    gy = v * n_twill
+    ix = np.floor(gx).astype(np.int32)
+    iy = np.floor(gy).astype(np.int32)
+    fx = gx - ix
+    fy = gy - iy
+    warp = (((ix + iy) % 4) < 2).astype(np.float32)
+    dome = warp * np.sin(fx * math.pi) + (1.0 - warp) * np.sin(fy * math.pi)
+    twill_ao = 0.88 + 0.12 * dome
+
+    # Subtle micro-bevel structural molding grain + subtle ceramic pearl sparkle
+    grain_hi = _smooth_periodic_noise(u, v, 64, seed=4204)
+    grain_lo = _smooth_periodic_noise(u, v, 16, seed=4214)
+
+    # Subtle recessed composite micro-seam accent lines (very delicate, industrial armor grade!)
+    d_seam = np.abs((((u * 2.0 + v * 2.0) % 1.0) - 0.5))
+    micro_groove = np_smoothstep(0.008, 0.002, d_seam) * 0.35
 
     alb = np.ones((S, S, 4), dtype=np.float32)
-    tint = 0.955 + 0.030 * micro + (grain - 0.5) * 0.020
-    alb[..., 0] = np.clip(tint * 0.985, 0.0, 1.0)
-    alb[..., 1] = np.clip(tint * 0.992, 0.0, 1.0)
+    tint = (0.945 + 0.036 * dome + (grain_hi - 0.5) * 0.024 + (grain_lo - 0.5) * 0.016) * (1.0 - 0.06 * micro_groove)
+    # Slight cool pearl tint on warp vs pure ceramic white on weft
+    alb[..., 0] = np.clip(tint * (0.978 + 0.008 * warp), 0.0, 1.0)
+    alb[..., 1] = np.clip(tint * (0.988 + 0.005 * warp), 0.0, 1.0)
     alb[..., 2] = np.clip(tint * 1.000, 0.0, 1.0)
 
-    rough = np.clip(0.20 + 0.045 * (1.0 - micro) + (grain - 0.5) * 0.02, 0.14, 0.30)
-    metal = np.full((S, S), 0.14, dtype=np.float32)
-    height = 0.08 * micro + 0.04 * grain
+    # Calibrated around PS5 molded satin-gloss carbon-ceramic: mean roughness=0.28, metallic=0.08
+    rough = np.clip(0.285 - 0.050 * dome + 0.030 * (1.0 - twill_ao) + (grain_hi - 0.5) * 0.025 + 0.08 * micro_groove, 0.18, 0.42)
+    metal = np.clip(0.075 + 0.032 * dome * (0.6 + 0.4 * warp) - 0.03 * micro_groove, 0.04, 0.14)
+    height = 0.22 * dome + 0.05 * grain_hi - 0.22 * micro_groove
 
     return _build_pbr_material_nodes(
         "hero_white_emblem",
@@ -554,10 +630,10 @@ def _make_hero_white_emblem_material():
         rough_2d=rough,
         metal_2d=metal,
         height_2d=height,
-        normal_strength=0.65,
-        normal_scale=0.35,
+        normal_strength=1.25,
+        normal_scale=0.58,
         use_vertex_color=True,
-        specular_ior_level=0.60,
+        specular_ior_level=0.62,
     )
 
 
@@ -629,33 +705,39 @@ def _make_hero_eye_glow_material():
 
 
 def _make_hero_gunmetal_material():
-    """256px Anisotropic Brushed Titanium (`hero_gunmetal`) for wrist web-shooters & shutter rings."""
-    S = 256
+    """512px Anisotropic CNC Brushed Dark Gunmetal/Titanium (`hero_gunmetal`) with lossless PNG normal map."""
+    S = 512
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
     u = xx / S
     v = yy / S
 
-    # Fine anisotropic CNC/lathe brushed titanium streaks along U + subtle machined seams
+    # Fine anisotropic CNC/lathe brushed titanium streaks along U + precision machined panel seams
     rng = np.random.default_rng(4206)
-    streak_1d = rng.normal(0.0, 0.5, (S, 16)).astype(np.float32)
-    gx = (u * 16.0) % 16.0
-    x0 = np.floor(gx).astype(np.int32) % 16
-    x1 = (x0 + 1) % 16
+    streak_1d = rng.normal(0.0, 0.5, (S, 24)).astype(np.float32)
+    gx = (u * 24.0) % 24.0
+    x0 = np.floor(gx).astype(np.int32) % 24
+    x1 = (x0 + 1) % 24
     fx = gx - np.floor(gx)
     brush = streak_1d[np.arange(S)[:, None], x0] * (1.0 - fx) + streak_1d[np.arange(S)[:, None], x1] * fx
-    brush = np.clip(0.5 + 0.35 * brush, 0.0, 1.0)
-    fine_lines = 0.5 + 0.5 * np.sin(v * 180.0 * math.pi + brush * 1.4)
-    seam = np_smoothstep(0.018, 0.006, np.abs(((v * 4.0) % 1.0) - 0.5))
+    brush = np.clip(0.5 + 0.36 * brush, 0.0, 1.0)
+    fine_lines = 0.5 + 0.5 * np.sin(v * 340.0 * math.pi + brush * 1.6)
+    micro_grain = _smooth_periodic_noise(u, v, 32, seed=4207)
+
+    # Precision machined recessed panel grooves + micro-chamfered flanking ridge
+    d_seam_v = np.abs(((v * 4.0) % 1.0) - 0.5)
+    seam = np_smoothstep(0.015, 0.004, d_seam_v)
+    chamfer = np.clip(np_smoothstep(0.028, 0.012, d_seam_v) - seam, 0.0, 1.0)
 
     alb = np.ones((S, S, 4), dtype=np.float32)
-    tone = (0.86 + 0.16 * brush + 0.06 * fine_lines) * (1.0 - 0.38 * seam)
-    alb[..., 0] = np.clip(0.46 * tone, 0.0, 1.0)
-    alb[..., 1] = np.clip(0.49 * tone, 0.0, 1.0)
-    alb[..., 2] = np.clip(0.55 * tone, 0.0, 1.0)
+    tone = (0.82 + 0.18 * brush + 0.07 * fine_lines + (micro_grain - 0.5) * 0.06 + 0.08 * chamfer) * (1.0 - 0.42 * seam)
+    alb[..., 0] = np.clip(0.41 * tone, 0.0, 1.0)
+    alb[..., 1] = np.clip(0.44 * tone, 0.0, 1.0)
+    alb[..., 2] = np.clip(0.50 * tone, 0.0, 1.0)
 
-    rough = np.clip(0.22 + 0.09 * (1.0 - brush) + 0.04 * (1.0 - fine_lines) + 0.18 * seam, 0.14, 0.48)
-    metal = np.clip(0.92 - 0.25 * seam, 0.5, 0.96)
-    height = 0.12 * brush + 0.06 * fine_lines - 0.40 * seam
+    # Calibrated around brushed titanium PS5 spec: mean roughness=0.24, metallic=0.90
+    rough = np.clip(0.215 + 0.085 * (1.0 - brush) + 0.035 * (1.0 - fine_lines) + 0.20 * seam - 0.03 * chamfer, 0.13, 0.48)
+    metal = np.clip(0.91 - 0.26 * seam + 0.03 * chamfer, 0.55, 0.96)
+    height = 0.14 * brush + 0.07 * fine_lines + 0.08 * chamfer - 0.45 * seam
 
     return _build_pbr_material_nodes(
         "hero_gunmetal",
@@ -663,38 +745,43 @@ def _make_hero_gunmetal_material():
         rough_2d=rough,
         metal_2d=metal,
         height_2d=height,
-        normal_strength=1.15,
-        normal_scale=0.55,
+        normal_strength=1.35,
+        normal_scale=0.65,
         use_vertex_color=True,
-        specular_ior_level=0.60,
+        specular_ior_level=0.62,
     )
 
 
 def _make_hero_shooter_led_material():
-    """128px Subtle Cyan Mechanical Status LED (`hero_shooter_led`)."""
-    S = 128
+    """256px Crisp Segmented Cyan Mechanical Status LED (`hero_shooter_led`) with lossless PNG normal map."""
+    S = 256
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
     u = xx / S
     v = yy / S
 
-    border = np_smoothstep(0.06, 0.16, u) * np_smoothstep(0.06, 0.16, 1.0 - u) * np_smoothstep(0.08, 0.20, v) * np_smoothstep(0.08, 0.20, 1.0 - v)
-    bars = 0.80 + 0.20 * np.sin(u * 12.0 * math.pi) ** 2
+    border = (
+        np_smoothstep(0.05, 0.14, u)
+        * np_smoothstep(0.05, 0.14, 1.0 - u)
+        * np_smoothstep(0.08, 0.18, v)
+        * np_smoothstep(0.08, 0.18, 1.0 - v)
+    )
+    bars = 0.78 + 0.22 * np.sin(u * 12.0 * math.pi) ** 2
     glow = border * bars
 
     alb = np.ones((S, S, 4), dtype=np.float32)
-    alb[..., 0] = 0.12 + 0.16 * glow
-    alb[..., 1] = 0.24 + 0.66 * glow
-    alb[..., 2] = 0.32 + 0.68 * glow
+    alb[..., 0] = 0.12 + 0.18 * glow
+    alb[..., 1] = 0.26 + 0.68 * glow
+    alb[..., 2] = 0.34 + 0.66 * glow
 
     emis = np.zeros((S, S, 4), dtype=np.float32)
-    emis[..., 0] = 0.15 * glow
-    emis[..., 1] = 0.88 * glow
+    emis[..., 0] = 0.16 * glow
+    emis[..., 1] = 0.90 * glow
     emis[..., 2] = 1.00 * glow
     emis[..., 3] = 1.0
 
-    rough = np.full((S, S), 0.12, dtype=np.float32)
+    rough = np.full((S, S), 0.10, dtype=np.float32)
     metal = np.full((S, S), 0.15, dtype=np.float32)
-    height = 0.15 * glow
+    height = 0.20 * glow
 
     return _build_pbr_material_nodes(
         "hero_shooter_led",
@@ -702,12 +789,12 @@ def _make_hero_shooter_led_material():
         rough_2d=rough,
         metal_2d=metal,
         height_2d=height,
-        normal_strength=0.6,
-        normal_scale=0.3,
+        normal_strength=0.8,
+        normal_scale=0.35,
         emissive_rgba=emis,
-        emissive_strength=2.8,
+        emissive_strength=3.0,
         use_vertex_color=False,
-        specular_ior_level=0.65,
+        specular_ior_level=0.68,
     )
 
 
@@ -917,6 +1004,9 @@ def torso_muscle_ao(z: float, theta: float) -> float:
     ao += 0.045 * pec_lobe * gauss(z, 1.356, 0.042)
     ao += 0.035 * (gauss(angle_diff(theta, 2.02), 0.0, 0.30) + gauss(angle_diff(theta, -2.02), 0.0, 0.30)) * gauss(z, 1.32, 0.065)
     ao += 0.030 * ab_cols * (gauss(z, 1.226, 0.016) + gauss(z, 1.156, 0.016) + gauss(z, 1.086, 0.016))
+
+    # Smooth submental shadow at top of neck so neck-to-head junction blends seamlessly under jaw
+    ao -= 0.20 * smoothstep(1.548, 1.592, z)
 
     return clamp(ao, 0.64, 1.05)
 
@@ -1524,10 +1614,13 @@ class SuitMeshBuilder:
         mat_idx: int,
         crown_lift: float = 0.0,
         uv_scale: float = 6.0,
+        smooth_molded: bool = False,
     ):
         """
-        Extrude a convex polygon conformed onto a curved body surface into a razor-crisp
-        chamfered 3D armored plate with clean planar UVs & optional faceted central ridge crown!
+        Extrude a polygon conformed onto a curved body surface into a crisp chamfered
+        or smoothly molded 3D armored composite plate with clean planar UVs!
+        When smooth_molded=True, builds a 4-ring rounded aerodynamic molded bevel + softly
+        crowned smooth dome (PS5 Insomniac carbon-ceramic emblem quality, zero flat origami!).
         """
         n = len(poly_pts_surface)
         if n < 3:
@@ -1553,6 +1646,49 @@ class SuitMeshBuilder:
         def planar_uv(p: Vector):
             d = p - center
             return (0.5 + d.dot(u_axis) * uv_scale, 0.5 + d.dot(v_axis) * uv_scale)
+
+        if smooth_molded:
+            # 5-tier smoothly molded carbon-ceramic profile:
+            # [buried base -> lower lip -> mid-bevel -> rounded shoulder -> inner crown ring -> dome apex]
+            base_verts, lip_verts, mid_verts, top_verts, inner_verts = [], [], [], [], []
+            base_uvs, lip_uvs, mid_uvs, top_uvs, inner_uvs = [], [], [], [], []
+            p_apex = center + center_n * (thickness + crown_lift)
+            for p, nrm_u in zip(pts, nrms):
+                inward = center - p
+                inward = inward - nrm_u * inward.dot(nrm_u)
+                dist_c = inward.length
+                if dist_c > 1e-6:
+                    inward.normalize()
+                b_in = min(bevel_inset, dist_c * 0.32)
+                p_base = p - nrm_u * 0.0022
+                p_lip = p + nrm_u * (thickness * 0.38) + inward * (b_in * 0.14)
+                p_mid = p + nrm_u * (thickness * 0.80) + inward * (b_in * 0.56)
+                p_top = p + nrm_u * thickness + inward * b_in
+                # Inner smooth contour ring interpolated strictly toward p_apex (zero overlap/dimples!)
+                p_inner = p_top.lerp(p_apex, 0.50) + center_n * (crown_lift * 0.22)
+                base_verts.append(self.add_vert(p_base, part, ao=0.78))
+                lip_verts.append(self.add_vert(p_lip, part, ao=0.91))
+                mid_verts.append(self.add_vert(p_mid, part, ao=0.97))
+                top_verts.append(self.add_vert(p_top, part, ao=1.00))
+                inner_verts.append(self.add_vert(p_inner, part, ao=1.00))
+                base_uvs.append(planar_uv(p_base))
+                lip_uvs.append(planar_uv(p_lip))
+                mid_uvs.append(planar_uv(p_mid))
+                top_uvs.append(planar_uv(p_top))
+                inner_uvs.append(planar_uv(p_inner))
+
+            vc_bot = self.add_vert(center - center_n * 0.0024, part, ao=0.74)
+            vc_top = self.add_vert(p_apex, part, ao=1.00)
+            uv_c = (0.5, 0.5)
+            for i in range(n):
+                j = (i + 1) % n
+                self.add_face([vc_bot, base_verts[j], base_verts[i]], [uv_c, base_uvs[j], base_uvs[i]], mat_idx, smooth=False)
+                self.add_face([base_verts[i], base_verts[j], lip_verts[j], lip_verts[i]], [base_uvs[i], base_uvs[j], lip_uvs[j], lip_uvs[i]], mat_idx, smooth=True)
+                self.add_face([lip_verts[i], lip_verts[j], mid_verts[j], mid_verts[i]], [lip_uvs[i], lip_uvs[j], mid_uvs[j], mid_uvs[i]], mat_idx, smooth=True)
+                self.add_face([mid_verts[i], mid_verts[j], top_verts[j], top_verts[i]], [mid_uvs[i], mid_uvs[j], top_uvs[j], top_uvs[i]], mat_idx, smooth=True)
+                self.add_face([top_verts[i], top_verts[j], inner_verts[j], inner_verts[i]], [top_uvs[i], top_uvs[j], inner_uvs[j], inner_uvs[i]], mat_idx, smooth=True)
+                self.add_face([inner_verts[i], inner_verts[j], vc_top], [inner_uvs[i], inner_uvs[j], uv_c], mat_idx, smooth=True)
+            return
 
         base_verts = []
         mid_verts = []
@@ -1592,7 +1728,6 @@ class SuitMeshBuilder:
             )
 
         if crown_lift > 1e-5:
-            # Faceted diamond armor crown catches dramatic PS5 rim highlights!
             vc_top = self.add_vert(center + center_n * (thickness + crown_lift), part, ao=1.00)
             uv_c = (0.5, 0.5)
             for i in range(n):
@@ -1608,84 +1743,110 @@ class SuitMeshBuilder:
 
 def build_torso(builder: SuitMeshBuilder):
     """
-    Build high-resolution 56x42 muscular torso + pelvis + neck with:
-    - Seam-aligned edge-loop snapping along V-collar, V-belt & front/back V-taper red/navy seams!
-      (ZERO jagged sawtooth triangles poking out past seam piping!)
-    - Unified physical micro-hex & webbing UV density (~0.28m per tile) across neck, chest, back, belt!
+    Build high-resolution 64x42 muscular PS5 torso + pelvis + neck with:
+    - ZERO-SAWTOOTH fixed-column seam-aligned parametric edge-loops along V-collar, V-belt
+      & front/back V-taper red/navy seams!
+    - Physical-angle UV mapping (zero texture stretching along curved seam loops!)
     - Per-vertex sculpted muscle cavity Ambient Occlusion (`Col` -> glTF `COLOR_0`)!
     """
-    n_segs = 48
-    # Base Z rings (rings 7..9 warp smoothly to V-belt lo/mid/hi; ring 26 warps smoothly to V-collar!)
+    n_segs = 64
+    # Fixed symmetric seam column indices out of 64 (0=front -Y, 32=back +Y):
+    S_FR = 10   # front-right V-taper seam
+    S_BR = 22   # back-right V-taper seam
+    S_BL = 42   # back-left V-taper seam
+    S_FL = 54   # front-left V-taper seam
+
+    # High-density 42-ring Z profile for silky-smooth traps, clavicles, pecs, abs, lats & glutes
     z_base = [
-        0.835, 0.856, 0.880, 0.908, 0.936, 0.962,          # 0..5   pelvis / glutes
-        0.979, 1.004, 1.029,                               # 6..8   V-belt lo / mid / hi (warped!)
-        1.055, 1.084, 1.114, 1.146, 1.178, 1.210,          # 9..14  abs & obliques
-        1.242, 1.272, 1.300, 1.328, 1.356, 1.384,          # 15..20 pecs & lats
-        1.415, 1.438, 1.460,                               # 21..23 upper chest / clavicles
-        1.486,                                             # 24     V-collar seam loop (warped!)
-        1.514, 1.536, 1.558, 1.578, 1.595,                 # 25..29 neck into skull
+        0.835, 0.850, 0.868, 0.888, 0.910, 0.932, 0.954,   # 0..6   pelvis / glutes
+        0.979, 1.004, 1.029,                               # 7..9   V-belt lo / mid / hi (warped!)
+        1.048, 1.068, 1.090, 1.112, 1.136, 1.160, 1.184,   # 10..16 abs & obliques
+        1.208, 1.232, 1.256, 1.280, 1.304, 1.326, 1.348,   # 17..23 lower chest / pecs / lats
+        1.370, 1.392, 1.415,                               # 24..26 upper chest V-taper terminus
+        1.430, 1.446, 1.462, 1.474,                        # 27..30 clavicles & upper traps
+        1.486,                                             # 31     V-collar seam loop (warped!)
+        1.502, 1.516, 1.530, 1.544, 1.558, 1.570, 1.582, 1.595,  # 32..39 muscular neck into skull
     ]
     n_rings = len(z_base)
-    RI_BELT_LO = 6
-    RI_BELT_MID = 7
-    RI_BELT_HI = 8
-    RI_COLLAR = 24
+    RI_BELT_LO = 7
+    RI_BELT_MID = 8
+    RI_BELT_HI = 9
+    RI_UPPER_CHEST = 26  # z = 1.415
+    RI_COLLAR = 31
 
     def ring_z_at(ri: int, theta: float) -> float:
         zb = z_base[ri]
-        # Smoothly warp belt-region rings so RI_BELT_LO & RI_BELT_HI trace the EXACT V-belt!
         z_bc = torso_belt_center_z(theta)
         dip = z_bc - 1.004
-        if 3 <= ri <= 12:
-            w_belt = gauss(ri, RI_BELT_MID, 2.0)
+        if 3 <= ri <= 15:
             if ri == RI_BELT_LO:
                 return z_bc - 0.025
             if ri == RI_BELT_MID:
                 return z_bc
             if ri == RI_BELT_HI:
                 return z_bc + 0.025
+            w_belt = gauss(ri, RI_BELT_MID, 2.6)
             zb = zb + dip * w_belt
-        # Smoothly warp collar-region rings so RI_COLLAR traces the EXACT V-collar!
         z_col = torso_collar_z(theta)
         col_off = z_col - 1.486
-        if 21 <= ri <= 27:
+        if 27 <= ri <= 35:
             if ri == RI_COLLAR:
                 return z_col
-            w_col = gauss(ri, RI_COLLAR, 1.4)
+            w_col = gauss(ri, RI_COLLAR, 1.8)
             zb = zb + col_off * w_col
         return clamp(zb, 0.835, 1.595)
 
-    # Precompute snapped theta grid per ring so front/back V-taper seams are RAZOR-CLEAN edge loops!
-    d_th = (2.0 * math.pi) / n_segs
+    def make_ring_thetas(ri: int):
+        """
+        Build strictly monotonic 64-column theta distribution where columns S_FR, S_BR, S_BL, S_FL
+        trace the EXACT continuous V-taper red/navy seam angles from V-belt top to shoulder cap!
+        Above RI_UPPER_CHEST and below RI_BELT_HI, smoothly relaxes to uniform 2*pi*s/64!
+        """
+        uniform_af = 2.0 * math.pi * S_FR / n_segs
+        uniform_ab = 2.0 * math.pi * (32 - S_BR) / n_segs
+        z_ref = z_base[ri]
+
+        if RI_BELT_HI <= ri <= RI_UPPER_CHEST:
+            blend = 1.0
+            z_q = max(0.995, z_ref)
+        elif ri < RI_BELT_HI:
+            blend = smoothstep(RI_BELT_LO - 2.0, RI_BELT_HI, float(ri))
+            z_q = 0.995
+        else:
+            blend = 1.0 - smoothstep(RI_UPPER_CHEST, RI_COLLAR, float(ri))
+            z_q = 1.415
+
+        # Keep a tiny 0.025 rad safety gap between front & back seam at armpit apex (z=1.415) so flank quads stay clean
+        af_target = min(torso_front_seam_angle(z_q), math.pi * 0.5 - 0.015)
+        ab_target = min(torso_back_seam_angle(z_q), math.pi * 0.5 - 0.015)
+        af = uniform_af + (af_target - uniform_af) * blend
+        ab = uniform_ab + (ab_target - uniform_ab) * blend
+
+        thetas = [0.0] * n_segs
+        t_fr = af
+        t_br = math.pi - ab
+        t_bl = math.pi + ab
+        t_fl = 2.0 * math.pi - af
+        for s in range(n_segs):
+            if s <= S_FR:
+                thetas[s] = (s / S_FR) * t_fr
+            elif s <= S_BR:
+                thetas[s] = t_fr + ((s - S_FR) / (S_BR - S_FR)) * (t_br - t_fr)
+            elif s <= S_BL:
+                thetas[s] = t_br + ((s - S_BR) / (S_BL - S_BR)) * (t_bl - t_br)
+            elif s <= S_FL:
+                thetas[s] = t_bl + ((s - S_BL) / (S_FL - S_BL)) * (t_fl - t_bl)
+            else:
+                thetas[s] = t_fl + ((s - S_FL) / (n_segs - S_FL)) * (2.0 * math.pi - t_fl)
+        return thetas
+
     theta_rings = []
     v_rings = []
     p_rings = []
     z_rings = []
 
     for ri in range(n_rings):
-        thetas = [(2.0 * math.pi * s) / n_segs for s in range(n_segs)]
-        z_ref = z_base[ri]
-        if 8 <= ri <= 21:
-            z_seam_q = max(0.995, z_ref)
-            af = torso_front_seam_angle(z_seam_q)
-            ab = torso_back_seam_angle(z_seam_q)
-            targets = [
-                af,
-                2.0 * math.pi - af,
-                math.pi - ab,
-                math.pi + ab,
-            ]
-            used = set()
-            for tgt in targets:
-                tgt_w = tgt % (2.0 * math.pi)
-                best_s = min(
-                    range(n_segs),
-                    key=lambda s: abs(angle_diff(thetas[s], tgt_w)) if s not in used else 99.0,
-                )
-                if abs(angle_diff(thetas[best_s], tgt_w)) < d_th * 0.65:
-                    thetas[best_s] = tgt_w
-                    used.add(best_s)
-
+        thetas = make_ring_thetas(ri)
         vr, pr, zr = [], [], []
         for s in range(n_segs):
             th = thetas[s]
@@ -1712,34 +1873,39 @@ def build_torso(builder: SuitMeshBuilder):
         v = dist * 3.25                     # ~3.1cm concentric catenary web spacing!
         return [u, v]
 
+    def th_next(ri_idx: int, si_idx: int) -> float:
+        return (2.0 * math.pi) if (si_idx + 1 == n_segs) else theta_rings[ri_idx][si_idx + 1]
+
     for ri in range(n_rings - 1):
         for si in range(n_segs):
             sn = (si + 1) % n_segs
-            th00 = theta_rings[ri][si]
-            th01 = theta_rings[ri][sn]
-            th10 = theta_rings[ri + 1][si]
-            th11 = theta_rings[ri + 1][sn]
-            # Average angle safely via circular mean
-            cs = math.cos(th00) + math.cos(th01) + math.cos(th10) + math.cos(th11)
-            sn_s = math.sin(th00) + math.sin(th01) + math.sin(th10) + math.sin(th11)
-            theta_mid = math.atan2(sn_s, cs) % (2.0 * math.pi)
-            z_mid = 0.25 * (z_rings[ri][si] + z_rings[ri][sn] + z_rings[ri + 1][sn] + z_rings[ri + 1][si])
 
-            # Exact edge-loop-aligned material assignment (zero jagged sawtooth steps!)
-            if ri >= RI_COLLAR:
+            # 100% ZERO-SAWTOOTH exact edge-loop material assignment!
+            if ri >= RI_UPPER_CHEST:
                 mat_i = MAT_RED
             elif RI_BELT_LO <= ri < RI_BELT_HI:
                 mat_i = MAT_RED
+            elif ri < RI_BELT_LO:
+                mat_i = MAT_NAVY
             else:
-                mat_i = torso_material_index(z_mid, theta_mid)
+                # V-taper torso zone [RI_BELT_HI .. RI_UPPER_CHEST): exact column boundaries!
+                if si < S_FR or si >= S_FL or (S_BR <= si < S_BL):
+                    mat_i = MAT_RED
+                else:
+                    mat_i = MAT_NAVY
 
             quad = [v_rings[ri][si], v_rings[ri][sn], v_rings[ri + 1][sn], v_rings[ri + 1][si]]
             pts4 = [p_rings[ri][si], p_rings[ri][sn], p_rings[ri + 1][sn], p_rings[ri + 1][si]]
+
+            th00 = theta_rings[ri][si]
+            th01 = th_next(ri, si)
+            th10 = theta_rings[ri + 1][si]
+            th11 = th_next(ri + 1, si)
+            theta_mid = 0.25 * (th00 + th01 + th10 + th11)
             abs_front = abs(angle_diff(theta_mid, 0.0))
 
-            # Clean UV projection zones bounded strictly by collar & V-taper seams!
+            # Clean physical-angle UV projection zones (zero UV stretching on curved seam loops!)
             if mat_i == MAT_RED and ri < RI_COLLAR and ri >= RI_BELT_HI and abs_front < 1.38:
-                # Radial spider-webbing radiating from chest emblem cleanly up to V-collar seam!
                 uvs = [chest_radial_uv(p) for p in pts4]
                 u0 = uvs[0][0]
                 for k in range(1, 4):
@@ -1750,34 +1916,28 @@ def build_torso(builder: SuitMeshBuilder):
                         uvs[k][0] += 2.0
                 quvs = [(u, v) for u, v in uvs]
             elif mat_i == MAT_RED and ri >= RI_COLLAR:
-                # Fine neck cylindrical webbing matching mask scale (~2.6cm spacing!)
-                u_s0 = 2.0 * si / n_segs
-                u_s1 = 2.0 * (si + 1) / n_segs
+                inv2pi = 2.0 / (2.0 * math.pi)
                 quvs = [
-                    (u_s0, (z_rings[ri][si] - 1.45) * 3.8),
-                    (u_s1, (z_rings[ri][sn] - 1.45) * 3.8),
-                    (u_s1, (z_rings[ri + 1][sn] - 1.45) * 3.8),
-                    (u_s0, (z_rings[ri + 1][si] - 1.45) * 3.8),
+                    (th00 * inv2pi, (z_rings[ri][si] - 1.45) * 3.8),
+                    (th01 * inv2pi, (z_rings[ri][sn] - 1.45) * 3.8),
+                    (th11 * inv2pi, (z_rings[ri + 1][sn] - 1.45) * 3.8),
+                    (th10 * inv2pi, (z_rings[ri + 1][si] - 1.45) * 3.8),
                 ]
             elif mat_i == MAT_RED:
-                # Consistent physical-scale webbing on back mantle, shoulders, V-belt & pelvis (~3.2cm)
-                u_s0 = 3.5 * si / n_segs
-                u_s1 = 3.5 * (si + 1) / n_segs
+                inv2pi = 3.5 / (2.0 * math.pi)
                 quvs = [
-                    (u_s0, (z_rings[ri][si] - 0.835) * 3.35),
-                    (u_s1, (z_rings[ri][sn] - 0.835) * 3.35),
-                    (u_s1, (z_rings[ri + 1][sn] - 0.835) * 3.35),
-                    (u_s0, (z_rings[ri + 1][si] - 0.835) * 3.35),
+                    (th00 * inv2pi, (z_rings[ri][si] - 0.835) * 3.35),
+                    (th01 * inv2pi, (z_rings[ri][sn] - 0.835) * 3.35),
+                    (th11 * inv2pi, (z_rings[ri + 1][sn] - 0.835) * 3.35),
+                    (th10 * inv2pi, (z_rings[ri + 1][si] - 0.835) * 3.35),
                 ]
             else:
-                # Consistent fine tactical ripstop ballistic weave on matte navy flanks!
-                u_s0 = 3.2 * si / n_segs
-                u_s1 = 3.2 * (si + 1) / n_segs
+                inv2pi = 3.2 / (2.0 * math.pi)
                 quvs = [
-                    (u_s0, (z_rings[ri][si] - 0.835) * 3.1),
-                    (u_s1, (z_rings[ri][sn] - 0.835) * 3.1),
-                    (u_s1, (z_rings[ri + 1][sn] - 0.835) * 3.1),
-                    (u_s0, (z_rings[ri + 1][si] - 0.835) * 3.1),
+                    (th00 * inv2pi, (z_rings[ri][si] - 0.835) * 3.1),
+                    (th01 * inv2pi, (z_rings[ri][sn] - 0.835) * 3.1),
+                    (th11 * inv2pi, (z_rings[ri + 1][sn] - 0.835) * 3.1),
+                    (th10 * inv2pi, (z_rings[ri + 1][si] - 0.835) * 3.1),
                 ]
             builder.add_face(quad, quvs, mat_i, smooth=True)
 
@@ -1789,7 +1949,7 @@ def build_torso(builder: SuitMeshBuilder):
         builder.add_face([vc_bot, v_rings[0][sn], v_rings[0][s]], [(0.5, 0.0), (0.6, 0.05), (0.4, 0.05)], MAT_NAVY, smooth=True)
 
     c_top = sum(p_rings[-1], Vector((0, 0, 0))) / n_segs
-    vc_top = builder.add_vert(c_top, "torso", ao=0.80)
+    vc_top = builder.add_vert(c_top, "torso", ao=0.76)
     for s in range(n_segs):
         sn = (s + 1) % n_segs
         builder.add_face([vc_top, v_rings[-1][s], v_rings[-1][sn]], [(0.5, 1.0), (0.4, 0.95), (0.6, 0.95)], MAT_RED, smooth=True)
@@ -1797,12 +1957,12 @@ def build_torso(builder: SuitMeshBuilder):
 
 def build_head_mask(builder: SuitMeshBuilder):
     """
-    Build high-res sculpted masked superhero head (48 radial x 30 lat rings)
+    Build high-res PS5 sculpted masked superhero head (56 radial x 36 lat rings)
     with AUTHENTIC RADIAL SPIDER-WEB UVs centered at the bridge of the nose
     and smooth orbital/under-jaw cavity AO!
     """
-    n_segs = 40
-    n_lat = 26
+    n_segs = 56
+    n_lat = 36
     phis = [(-0.468 + 0.938 * (i / (n_lat - 1))) * math.pi for i in range(n_lat)]
 
     v_rings = []
@@ -1895,9 +2055,13 @@ def build_head_mask(builder: SuitMeshBuilder):
 
 def _build_spider_emblem(builder: SuitMeshBuilder, is_front: bool):
     """
-    Sculpt razor-sharp PS5 Insomniac Advanced Suit 2.0 Raised 3D Pearlescent-White Spider Emblems
-    with diamond-faceted armored cephalothorax/abdomen & sweeping contoured legs wrapping
-    flush across the sculpted chest pecs and muscular back!
+    Sculpt PS5 Insomniac Marvel's Spider-Man 2 Advanced Suit 2.0 Molded White Carbon-Ceramic
+    Chest & Back Spider Emblems:
+    - Silky-smooth 28-point aerodynamic sculpted cephalothorax & abdomen with rounded molded
+      5-tier bevel shoulders and smooth crowned dorsal ridge (ZERO low-poly flat origami facets!)
+    - All 8 sweeping legs solidly anchored into the cephalothorax body (ZERO floating gaps!),
+      subdivided with radiused athletic knee curves (24+ smooth rings per leg) and 6-point
+      rounded beveled molded cross-sections tightly conformed across sculpted pecs/back!
     """
     def map_pt(x_off: float, z: float, inflate: float = 0.0):
         rx, _, _, _ = interp_table(z, _TORSO_TABLE)
@@ -1907,43 +2071,140 @@ def _build_spider_emblem(builder: SuitMeshBuilder, is_front: bool):
         n = torso_surface_normal(z, theta)
         return p, n
 
-    def add_poly_2d(pts_xz, thickness: float, bevel: float, crown: float):
+    def make_sculpted_body_contour(z_top: float, z_bot: float, w_max: float, peak_frac: float, n_pts: int = 28):
+        """Generate a silky-smooth symmetric aerodynamic Insomniac armored spider body contour."""
+        pts = []
+        # Walk clockwise from top apex -> right shoulder -> bottom apex -> left shoulder
+        for i in range(n_pts):
+            ang = 2.0 * math.pi * i / n_pts
+            # t in [0..1] from top tip to bottom tip (cosine spacing clusters points smoothly near sleek tips!)
+            t = 0.5 * (1.0 - math.cos(ang))
+            z = z_top + (z_bot - z_top) * t
+            # Skew width profile so shoulders sit cleanly at peak_frac (e.g. 0.34) with razor-sleek lower taper
+            if t <= 1e-6 or t >= 1.0 - 1e-6:
+                w = 0.0
+            else:
+                # Smooth power-mapped sine envelope peaking at peak_frac with sleek pointed Insomniac tips!
+                p_exp = math.log(0.5) / math.log(clamp(peak_frac, 0.15, 0.85))
+                u_s = t ** p_exp
+                w = w_max * (math.sin(math.pi * u_s) ** 0.94)
+            sgn = 1.0 if math.sin(ang) >= 0.0 else -1.0
+            pts.append((sgn * w, z))
+        return pts
+
+    def add_molded_body_plate(pts_xz, thickness: float, bevel: float, crown: float):
         surf_pts, surf_nrms = [], []
         for x0, z0 in pts_xz:
             p, n = map_pt(x0, z0, inflate=0.0008)
             surf_pts.append(p)
             surf_nrms.append(n)
         builder.add_conformed_beveled_plate(
-            surf_pts, surf_nrms, thickness, bevel, "torso", MAT_WHITE, crown_lift=crown, uv_scale=4.5
+            surf_pts,
+            surf_nrms,
+            thickness,
+            bevel,
+            "torso",
+            MAT_WHITE,
+            crown_lift=crown,
+            uv_scale=5.5,
+            smooth_molded=True,
         )
 
-    def add_angular_leg(ctrl_pts, half_widths, thickness: float, mirror_sign: float):
+    def _fillet_and_sample_leg(ctrl_pts, half_widths, thickness: float, mirror_sign: float):
         """
-        Continuous curved beveled 3D pearlescent armored spider leg conformed tightly onto
-        chest/back curvature (subdivs=3 per segment -> razor elbows, ZERO hovering tips!).
+        Convert a 4-point Insomniac spider leg into a silky-smooth 25-ring molded curve:
+        - Preserves iconic heroic Insomniac sweeping angles while smoothly radiusing elbow knees
+          (quadratic Bezier corner fillets at interior knees -> ZERO harsh polygonal kinks!)
+        - Densely resampled along arc length so legs hug curved pecs/scapulae/lats flush!
         """
-        # Build dense conformed polyline (subdivs=2 -> crisp elbows + tight curve fit!)
+        pts_m = [(p[0] * mirror_sign, p[1]) for p in ctrl_pts]
+        # Gently recess leg root height (i==0) so legs emerge seamlessly from cephalothorax bevel wall (zero dome poke!)
+        th_ctrl = [thickness * (1.0 - 0.16 * i) for i in range(len(pts_m))]
+        th_ctrl[0] = thickness * 0.74
+        th_ctrl[-1] = thickness * 0.34
+
+        # Build fillet-smoothed polyline pieces (line -> quadratic Bezier knee -> line -> ...)
+        # Fillet fraction ~0.24 keeps the bold Insomniac angular silhouette while eliminating ugly sharp kinks!
+        fillet_frac = 0.24
         dense_pts = []
         dense_hw = []
         dense_th = []
-        subdivs = 2
-        n_ctrl = len(ctrl_pts)
-        for i in range(n_ctrl - 1):
-            x0, z0 = ctrl_pts[i][0] * mirror_sign, ctrl_pts[i][1]
-            x1, z1 = ctrl_pts[i + 1][0] * mirror_sign, ctrl_pts[i + 1][1]
-            w0, w1 = half_widths[i], half_widths[i + 1]
-            t0 = thickness * (1.0 - 0.14 * i)
-            t1 = thickness * (1.0 - 0.14 * (i + 1))
-            for k in range(subdivs):
-                t = k / subdivs
-                dense_pts.append((x0 + (x1 - x0) * t, z0 + (z1 - z0) * t))
-                dense_hw.append(w0 + (w1 - w0) * t)
-                dense_th.append(t0 + (t1 - t0) * t)
-        dense_pts.append((ctrl_pts[-1][0] * mirror_sign, ctrl_pts[-1][1]))
-        dense_hw.append(half_widths[-1])
-        dense_th.append(thickness * 0.45)
 
-        # 4-vertex beveled trapezoidal armor cross-section: [base_L, top_L, top_R, base_R]
+        def lerp_pt(a, b, t):
+            return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+
+        def push_pt(pt, hw, th):
+            if dense_pts and math.hypot(pt[0] - dense_pts[-1][0], pt[1] - dense_pts[-1][1]) < 1e-5:
+                return
+            dense_pts.append(pt)
+            dense_hw.append(hw)
+            dense_th.append(th)
+
+        n_c = len(pts_m)
+        # Precompute fillet entry/exit points around each interior knee (i = 1 .. n_c - 2)
+        seg_starts = [pts_m[0]]
+        seg_ends = []
+        hw_starts = [half_widths[0]]
+        hw_ends = []
+        th_starts = [th_ctrl[0]]
+        th_ends = []
+        knees = []
+
+        for i in range(1, n_c - 1):
+            p_prev, p_cur, p_next = pts_m[i - 1], pts_m[i], pts_m[i + 1]
+            f_in = 1.0 - fillet_frac
+            f_out = fillet_frac
+            pin = lerp_pt(p_prev, p_cur, f_in)
+            pout = lerp_pt(p_cur, p_next, f_out)
+            hwin = half_widths[i - 1] + (half_widths[i] - half_widths[i - 1]) * f_in
+            hwout = half_widths[i] + (half_widths[i + 1] - half_widths[i]) * f_out
+            thin = th_ctrl[i - 1] + (th_ctrl[i] - th_ctrl[i - 1]) * f_in
+            thout = th_ctrl[i] + (th_ctrl[i + 1] - th_ctrl[i]) * f_out
+
+            seg_ends.append(pin)
+            hw_ends.append(hwin)
+            th_ends.append(thin)
+            knees.append((pin, p_cur, pout, hwin, half_widths[i], hwout, thin, th_ctrl[i], thout))
+            seg_starts.append(pout)
+            hw_starts.append(hwout)
+            th_starts.append(thout)
+
+        seg_ends.append(pts_m[-1])
+        hw_ends.append(half_widths[-1])
+        th_ends.append(th_ctrl[-1])
+
+        # Sample each straight-swept segment (5 subdivisions) and each radiused knee Bezier (5 subdivisions)
+        for si in range(len(seg_starts)):
+            s0, s1 = seg_starts[si], seg_ends[si]
+            w0, w1 = hw_starts[si], hw_ends[si]
+            t0, t1 = th_starts[si], th_ends[si]
+            steps = 5
+            for k in range(steps + 1):
+                u = k / steps
+                push_pt(lerp_pt(s0, s1, u), w0 + (w1 - w0) * u, t0 + (t1 - t0) * u)
+            if si < len(knees):
+                pin, pmid, pout, win, wmid, wout, tin, tmid, tout = knees[si]
+                k_steps = 5
+                for k in range(1, k_steps):
+                    u = k / k_steps
+                    om = 1.0 - u
+                    px = om * om * pin[0] + 2.0 * om * u * pmid[0] + u * u * pout[0]
+                    pz = om * om * pin[1] + 2.0 * om * u * pmid[1] + u * u * pout[1]
+                    hw = om * om * win + 2.0 * om * u * wmid + u * u * wout
+                    th = om * om * tin + 2.0 * om * u * tmid + u * u * tout
+                    push_pt((px, pz), hw, th)
+
+        return dense_pts, dense_hw, dense_th
+
+    def add_molded_leg(ctrl_pts, half_widths, thickness: float, mirror_sign: float):
+        """
+        Continuous smoothly-molded 6-point rounded-bevel 3D carbon-ceramic spider leg
+        conformed tightly across chest/back curvature (ZERO detached gaps, ZERO jagged kinks!).
+        """
+        dense_pts, dense_hw, dense_th = _fillet_and_sample_leg(ctrl_pts, half_widths, thickness, mirror_sign)
+
+        # 6-vertex rounded molded trapezoidal armor cross-section:
+        # [base_L, bevel_L, crown_L, crown_R, bevel_R, base_R]
         rings_v = []
         rings_u = []
         m = len(dense_pts)
@@ -1960,125 +2221,119 @@ def _build_spider_emblem(builder: SuitMeshBuilder, is_front: bool):
             dl = math.hypot(dx, dz) + 1e-8
             px, pz = -dz / dl, dx / dl
 
-            pL, nL = map_pt(cx + px * hw, cz + pz * hw, inflate=0.0008)
-            pR, nR = map_pt(cx - px * hw, cz - pz * hw, inflate=0.0008)
-            hw_top = hw * 0.56
-            pTL, nTL = map_pt(cx + px * hw_top, cz + pz * hw_top, inflate=0.0008)
-            pTR, nTR = map_pt(cx - px * hw_top, cz - pz * hw_top, inflate=0.0008)
+            # Subtle tip flush-tuck on final ring so razor tips hug suit with zero floating shadow
+            tip_tuck = 0.0014 * (1.0 if i == m - 1 else (0.45 if i == m - 2 else 0.0))
 
-            v_bL = builder.add_vert(pL - nL * 0.0018, "torso", ao=0.76)
-            v_tL = builder.add_vert(pTL + nTL * th_i, "torso", ao=1.00)
-            v_tR = builder.add_vert(pTR + nTR * th_i, "torso", ao=1.00)
-            v_bR = builder.add_vert(pR - nR * 0.0018, "torso", ao=0.76)
-            rings_v.append([v_bL, v_tL, v_tR, v_bR])
-            rings_u.append([(0.5 + cx * 3.5, 0.5 + (cz - 1.32) * 3.5)] * 4)
+            p_bL, n_bL = map_pt(cx + px * hw, cz + pz * hw, inflate=0.0006 - tip_tuck)
+            p_mL, n_mL = map_pt(cx + px * (hw * 0.84), cz + pz * (hw * 0.84), inflate=0.0008 - tip_tuck)
+            p_cL, n_cL = map_pt(cx + px * (hw * 0.44), cz + pz * (hw * 0.44), inflate=0.0008 - tip_tuck)
+            p_cR, n_cR = map_pt(cx - px * (hw * 0.44), cz - pz * (hw * 0.44), inflate=0.0008 - tip_tuck)
+            p_mR, n_mR = map_pt(cx - px * (hw * 0.84), cz - pz * (hw * 0.84), inflate=0.0008 - tip_tuck)
+            p_bR, n_bR = map_pt(cx - px * hw, cz - pz * hw, inflate=0.0006 - tip_tuck)
+
+            v_bL = builder.add_vert(p_bL - n_bL * 0.0020, "torso", ao=0.78)
+            v_mL = builder.add_vert(p_mL + n_mL * (th_i * 0.56), "torso", ao=0.94)
+            v_cL = builder.add_vert(p_cL + n_cL * (th_i * 1.04), "torso", ao=1.00)
+            v_cR = builder.add_vert(p_cR + n_cR * (th_i * 1.04), "torso", ao=1.00)
+            v_mR = builder.add_vert(p_mR + n_mR * (th_i * 0.56), "torso", ao=0.94)
+            v_bR = builder.add_vert(p_bR - n_bR * 0.0020, "torso", ao=0.78)
+            rings_v.append([v_bL, v_mL, v_cL, v_cR, v_mR, v_bR])
+
+            u_c = 0.5 + cx * 4.5
+            v_c = 0.5 + (cz - 1.32) * 4.5
+            rings_u.append([
+                (u_c - 0.04, v_c),
+                (u_c - 0.025, v_c),
+                (u_c - 0.01, v_c),
+                (u_c + 0.01, v_c),
+                (u_c + 0.025, v_c),
+                (u_c + 0.04, v_c),
+            ])
 
         for i in range(m - 1):
             r0, r1 = rings_v[i], rings_v[i + 1]
             u0, u1 = rings_u[i], rings_u[i + 1]
-            # Only emit the 3 visible beveled outer faces (skip buried s==3 underside inside torso!)
-            for s in range(3):
-                sn = (s + 1) % 4
+            # Emit all 5 visible rounded outer bevel & crown faces (skip buried underside inside torso!)
+            for s in range(5):
+                sn = s + 1
                 quad = [r0[s], r0[sn], r1[sn], r1[s]]
                 quv = [u0[s], u0[sn], u1[sn], u1[s]]
                 if (mirror_sign < 0) ^ (not is_front):
                     quad.reverse()
                     quv.reverse()
-                builder.add_face(quad, quv, MAT_WHITE, smooth=(s == 1))
+                builder.add_face(quad, quv, MAT_WHITE, smooth=True)
 
+        # Clean manifold start & tip caps
         for end_ring, is_start in ((rings_v[0], True), (rings_v[-1], False)):
-            cap = list(end_ring)
-            if is_start ^ (mirror_sign < 0) ^ (not is_front):
-                cap.reverse()
-            builder.add_face(cap, [(0.5, 0.5)] * 4, MAT_WHITE, smooth=False)
+            c_end = sum((v.co for v in end_ring), Vector((0, 0, 0))) / len(end_ring)
+            vc = builder.add_vert(c_end, "torso", ao=0.90)
+            for s in range(len(end_ring)):
+                sn = (s + 1) % len(end_ring)
+                tri = [vc, end_ring[s], end_ring[sn]]
+                if is_start ^ (mirror_sign < 0) ^ (not is_front):
+                    tri.reverse()
+                builder.add_face(tri, [(0.5, 0.5), (0.52, 0.5), (0.5, 0.52)], MAT_WHITE, smooth=True)
 
     if is_front:
-        # ---- HEROIC PS5 INSOMNIAC CHEST WHITE SPIDER ----
-        ceph = [
-            ( 0.000, 1.384),
-            ( 0.017, 1.362),
-            ( 0.013, 1.334),
-            ( 0.000, 1.325),
-            (-0.013, 1.334),
-            (-0.017, 1.362),
-        ]
-        abdo = [
-            ( 0.000, 1.336),
-            ( 0.023, 1.304),
-            ( 0.016, 1.264),
-            ( 0.000, 1.222),
-            (-0.016, 1.264),
-            (-0.023, 1.304),
-        ]
-        add_poly_2d(ceph, thickness=0.0052, bevel=0.0022, crown=0.0008)
-        add_poly_2d(abdo, thickness=0.0055, bevel=0.0024, crown=0.0009)
+        # ---- HEROIC PS5 INSOMNIAC CHEST WHITE SPIDER (MOLDED CARBON-CERAMIC) ----
+        ceph = make_sculpted_body_contour(z_top=1.390, z_bot=1.320, w_max=0.0190, peak_frac=0.40, n_pts=28)
+        abdo = make_sculpted_body_contour(z_top=1.334, z_bot=1.218, w_max=0.0250, peak_frac=0.31, n_pts=28)
+        add_molded_body_plate(ceph, thickness=0.0052, bevel=0.0028, crown=0.0012)
+        add_molded_body_plate(abdo, thickness=0.0055, bevel=0.0032, crown=0.0013)
 
-        # 4 iconic razor-sharp sweeping leg pairs wrapping cleanly across pecs & upper ribs!
+        # 4 iconic sweeping leg pairs — ALL roots emerge seamlessly from cephalothorax bevel walls!
         legs = [
-            ([(0.010, 1.362), (0.048, 1.396), (0.094, 1.438), (0.140, 1.448)], [0.0056, 0.0050, 0.0038, 0.0010]),
-            ([(0.013, 1.350), (0.072, 1.376), (0.130, 1.404), (0.174, 1.398)], [0.0058, 0.0052, 0.0040, 0.0010]),
-            ([(0.014, 1.335), (0.078, 1.326), (0.132, 1.292), (0.160, 1.238)], [0.0056, 0.0050, 0.0038, 0.0010]),
-            ([(0.012, 1.318), (0.054, 1.280), (0.086, 1.216), (0.096, 1.142)], [0.0054, 0.0048, 0.0036, 0.0010]),
+            ([(0.011, 1.364), (0.048, 1.398), (0.096, 1.438), (0.142, 1.448)], [0.0050, 0.0050, 0.0038, 0.0009]),
+            ([(0.012, 1.352), (0.072, 1.378), (0.132, 1.404), (0.176, 1.398)], [0.0052, 0.0052, 0.0040, 0.0009]),
+            ([(0.012, 1.338), (0.078, 1.328), (0.134, 1.292), (0.160, 1.236)], [0.0050, 0.0050, 0.0038, 0.0009]),
+            ([(0.010, 1.326), (0.054, 1.280), (0.086, 1.216), (0.096, 1.142)], [0.0048, 0.0048, 0.0036, 0.0009]),
         ]
         for sgn in (1.0, -1.0):
             for pts, hws in legs:
-                add_angular_leg(pts, hws, thickness=0.0048, mirror_sign=sgn)
+                add_molded_leg(pts, hws, thickness=0.0045, mirror_sign=sgn)
     else:
-        # ---- BOLD ICONIC PS5 BACK WHITE SPIDER ----
-        ceph = [
-            ( 0.000, 1.418),
-            ( 0.023, 1.388),
-            ( 0.018, 1.350),
-            ( 0.000, 1.338),
-            (-0.018, 1.350),
-            (-0.023, 1.388),
-        ]
-        abdo = [
-            ( 0.000, 1.348),
-            ( 0.032, 1.304),
-            ( 0.024, 1.250),
-            ( 0.000, 1.196),
-            (-0.024, 1.250),
-            (-0.032, 1.304),
-        ]
-        add_poly_2d(ceph, thickness=0.0056, bevel=0.0025, crown=0.0009)
-        add_poly_2d(abdo, thickness=0.0060, bevel=0.0027, crown=0.0010)
+        # ---- BOLD ICONIC PS5 BACK WHITE SPIDER (MOLDED CARBON-CERAMIC) ----
+        ceph = make_sculpted_body_contour(z_top=1.425, z_bot=1.334, w_max=0.0250, peak_frac=0.40, n_pts=28)
+        abdo = make_sculpted_body_contour(z_top=1.352, z_bot=1.190, w_max=0.0335, peak_frac=0.31, n_pts=28)
+        add_molded_body_plate(ceph, thickness=0.0058, bevel=0.0034, crown=0.0014)
+        add_molded_body_plate(abdo, thickness=0.0060, bevel=0.0038, crown=0.0015)
 
+        # 4 bold sweeping back leg pairs — ALL roots emerge seamlessly from cephalothorax bevel walls!
         legs = [
-            ([(0.015, 1.384), (0.068, 1.422), (0.120, 1.454), (0.156, 1.458)], [0.0070, 0.0062, 0.0048, 0.0012]),
-            ([(0.018, 1.366), (0.088, 1.390), (0.146, 1.398), (0.184, 1.372)], [0.0072, 0.0064, 0.0048, 0.0012]),
-            ([(0.018, 1.344), (0.084, 1.320), (0.136, 1.264), (0.154, 1.198)], [0.0070, 0.0062, 0.0046, 0.0012]),
-            ([(0.015, 1.322), (0.062, 1.264), (0.094, 1.190), (0.096, 1.124)], [0.0066, 0.0058, 0.0044, 0.0012]),
+            ([(0.014, 1.390), (0.068, 1.424), (0.122, 1.454), (0.158, 1.458)], [0.0062, 0.0062, 0.0048, 0.0010]),
+            ([(0.016, 1.372), (0.088, 1.392), (0.146, 1.398), (0.184, 1.372)], [0.0064, 0.0064, 0.0048, 0.0010]),
+            ([(0.015, 1.354), (0.084, 1.322), (0.136, 1.264), (0.154, 1.196)], [0.0062, 0.0062, 0.0046, 0.0010]),
+            ([(0.013, 1.336), (0.062, 1.266), (0.094, 1.190), (0.096, 1.122)], [0.0058, 0.0058, 0.0044, 0.0010]),
         ]
         for sgn in (1.0, -1.0):
             for pts, hws in legs:
-                add_angular_leg(pts, hws, thickness=0.0054, mirror_sign=sgn)
+                add_molded_leg(pts, hws, thickness=0.0051, mirror_sign=sgn)
 
 
 def build_suit_piping_and_belt(builder: SuitMeshBuilder):
     """
-    Add flush beveled carbon-fiber geometric athletic seam piping tracing every exact
-    snapped color-block seam: V-collar, V-belt, chest/back V-taper, shoulder-cap armor trim,
-    diamond belt clasp, and brushed-titanium flank web-cartridge pods!
+    Add flush rounded molded carbon-fiber geometric athletic seam piping tracing every exact
+    snapped color-block seam: V-collar, V-belt, chest/back V-taper, diamond belt clasp,
+    and brushed-titanium flank web-cartridge pods!
     """
-    # 1. Flush tailored V-collar carbon piping (tracks exact torso_collar_z(theta) loop!)
+    # 1. Flush tailored V-collar rounded carbon piping (64 smooth curve samples, 8-seg rounded tube!)
     collar_pts = []
-    for i in range(36):
-        th = 2.0 * math.pi * i / 36
+    for i in range(64):
+        th = 2.0 * math.pi * i / 64
         z_c = torso_collar_z(th)
-        collar_pts.append(torso_surface_point(z_c, th, inflate=0.0016))
-    builder.add_tube_along_curve(collar_pts, 0.0024, "torso", MAT_CARBON, radial_segs=4, closed_curve=True)
+        collar_pts.append(torso_surface_point(z_c, th, inflate=0.0014))
+    builder.add_tube_along_curve(collar_pts, 0.0024, "torso", MAT_CARBON, radial_segs=8, closed_curve=True)
 
-    # 2. Heroic V-belt sleek top & bottom seam piping (tracks exact belt edge loops!)
+    # 2. Heroic V-belt sleek top & bottom seam piping (56 smooth curve samples, 8-seg rounded tube!)
     for offset_z in (0.025, -0.025):
         belt_pts = []
-        for i in range(32):
-            th = 2.0 * math.pi * i / 32
+        for i in range(56):
+            th = 2.0 * math.pi * i / 56
             z_b = torso_belt_center_z(th) + offset_z
-            belt_pts.append(torso_surface_point(z_b, th, inflate=0.0020))
-        builder.add_tube_along_curve(belt_pts, 0.0026, "torso", MAT_CARBON, radial_segs=4, closed_curve=True)
+            belt_pts.append(torso_surface_point(z_b, th, inflate=0.0018))
+        builder.add_tube_along_curve(belt_pts, 0.0026, "torso", MAT_CARBON, radial_segs=8, closed_curve=True)
 
-    # 3. Faceted diamond carbon belt buckle clasp with subtle brushed-titanium accent core
+    # 3. Molded diamond carbon belt buckle clasp
     clasp_2d = [
         ( 0.000, 0.992),
         ( 0.030, 0.980),
@@ -2093,7 +2348,9 @@ def build_suit_piping_and_belt(builder: SuitMeshBuilder):
         th = cx / max(rx, 0.08)
         surf_p.append(torso_surface_point(cz, th, inflate=0.0014))
         surf_n.append(torso_surface_normal(cz, th))
-    builder.add_conformed_beveled_plate(surf_p, surf_n, 0.0050, 0.0024, "torso", MAT_CARBON, crown_lift=0.0012)
+    builder.add_conformed_beveled_plate(
+        surf_p, surf_n, 0.0050, 0.0026, "torso", MAT_CARBON, crown_lift=0.0012, smooth_molded=True
+    )
 
     # 4. Sleek brushed-titanium side web-cartridge micro-pods on belt flanks
     for side_sign in (-1.0, 1.0):
@@ -2110,35 +2367,35 @@ def build_suit_piping_and_belt(builder: SuitMeshBuilder):
             sn = [torso_surface_normal(pz, pth) for pth, pz in pod_2d]
             builder.add_conformed_beveled_plate(sp, sn, 0.0068, 0.0020, "torso", MAT_GUNMETAL, crown_lift=0.0008)
 
-    # 5. Tailored chest-to-flank V-taper armor seam piping (terminates dead-flush into top of V-belt!)
+    # 5. Tailored chest-to-flank V-taper armor seam piping (traces EXACT zero-sawtooth seam loop!)
     for side_sign in (-1.0, 1.0):
         front_seam = []
         z_f_lo = torso_belt_center_z(torso_front_seam_angle(0.995) * side_sign) + 0.025
-        for k in range(16):
-            t = k / 15.0
+        for k in range(28):
+            t = k / 27.0
             z_s = z_f_lo + t * (1.415 - z_f_lo)
-            ang = torso_front_seam_angle(z_s)
-            front_seam.append(torso_surface_point(z_s, ang * side_sign, inflate=0.0018))
-        builder.add_tube_along_curve(front_seam, 0.0025, "torso", MAT_CARBON, radial_segs=4, closed_curve=False)
+            ang = min(torso_front_seam_angle(z_s), math.pi * 0.5 - 0.015)
+            front_seam.append(torso_surface_point(z_s, ang * side_sign, inflate=0.0016))
+        builder.add_tube_along_curve(front_seam, 0.0025, "torso", MAT_CARBON, radial_segs=8, closed_curve=False)
 
         back_seam = []
         z_b_lo = torso_belt_center_z(math.pi - torso_back_seam_angle(0.995) * side_sign) + 0.025
-        for k in range(16):
-            t = k / 15.0
+        for k in range(28):
+            t = k / 27.0
             z_s = z_b_lo + t * (1.415 - z_b_lo)
-            ang = torso_back_seam_angle(z_s)
+            ang = min(torso_back_seam_angle(z_s), math.pi * 0.5 - 0.015)
             th = math.pi - ang * side_sign
-            back_seam.append(torso_surface_point(z_s, th, inflate=0.0018))
-        builder.add_tube_along_curve(back_seam, 0.0025, "torso", MAT_CARBON, radial_segs=4, closed_curve=False)
+            back_seam.append(torso_surface_point(z_s, th, inflate=0.0016))
+        builder.add_tube_along_curve(back_seam, 0.0025, "torso", MAT_CARBON, radial_segs=8, closed_curve=False)
 
         # 6. Sleek diagonal athletic flank-rib carbon accent seam across navy obliques
         flank_seam = []
-        for k in range(10):
-            t = k / 9.0
+        for k in range(18):
+            t = k / 17.0
             z_s = 1.035 + t * 0.255
             th_s = (1.32 + 0.28 * t) * side_sign
-            flank_seam.append(torso_surface_point(z_s, th_s, inflate=0.0014))
-        builder.add_tube_along_curve(flank_seam, 0.0020, "torso", MAT_CARBON, radial_segs=4, closed_curve=False)
+            flank_seam.append(torso_surface_point(z_s, th_s, inflate=0.0013))
+        builder.add_tube_along_curve(flank_seam, 0.0020, "torso", MAT_CARBON, radial_segs=8, closed_curve=False)
 
 
 # =============================================================================
@@ -2147,8 +2404,8 @@ def build_suit_piping_and_belt(builder: SuitMeshBuilder):
 
 # (abs_x, r_y_fb, r_z_ud, y_shift, z_shift)
 _ARM_TABLE = [
-    (0.132, 0.072, 0.070,  0.004, -0.012),  # blended deep inside upper torso shoulder
-    (0.172, 0.076, 0.075,  0.003, -0.004),  # medial deltoid / clavicle transition
+    (0.132, 0.056, 0.056,  0.000, -0.014),  # tucked cleanly deep inside upper torso shoulder (zero trap poke!)
+    (0.172, 0.072, 0.072,  0.002, -0.005),  # medial deltoid / clavicle transition
     (0.212, 0.075, 0.074,  0.002,  0.000),  # muscular outer deltoid cap
     (0.268, 0.060, 0.060,  0.000, -0.002),  # deltoid insertion V-groove
     (0.342, 0.062, 0.062, -0.001, -0.002),  # sculpted bicep & horseshoe tricep peak
@@ -2221,54 +2478,59 @@ def _arm_muscle_ao(ax: float, phi: float) -> float:
 
 
 def build_arm_and_hand(builder: SuitMeshBuilder, side_sign: float):
-    """Build 32x26 sculpted muscular arm, beveled shoulder/cuff trim, brushed-titanium web-shooter, palm & 5 fingers."""
+    """Build 36x28 sculpted muscular PS5 arm, rounded carbon shoulder/cuff trim, brushed-titanium web-shooter, palm & 5 fingers."""
     side_tag = "L" if side_sign < 0 else "R"
     side_name = "Left" if side_sign < 0 else "Right"
     arm_part = f"arm_{side_tag}"
     hand_part = f"hand_{side_tag}"
     shooter_part = f"shooter_{side_tag}"
 
-    n_segs = 26
+    n_segs = 36
     ax_base = [
-        0.134, 0.160, 0.188, 0.214, 0.244, 0.276, 0.310, 0.344, 0.380,
-        0.416, 0.448, 0.470, 0.498, 0.526, 0.550, 0.572, 0.602, 0.634,
-        0.666, 0.694, 0.714, 0.728,
+        0.134, 0.156, 0.178, 0.200, 0.222, 0.244,
+        0.268, 0.294, 0.320, 0.346, 0.374, 0.402,
+        0.430, 0.454, 0.470, 0.492, 0.514, 0.536, 0.554,
+        0.572, 0.594, 0.618, 0.642, 0.666, 0.688, 0.706, 0.718, 0.728,
     ]
-    RI_SH = 4     # warps smoothly to exact _arm_shoulder_cap_x(phi)!
-    RI_CUFF = 15  # warps smoothly to exact _arm_cuff_x(phi)!
+    RI_SH = 5     # warps smoothly to exact _arm_shoulder_cap_x(phi)!
+    RI_CUFF = 19  # warps smoothly to exact _arm_cuff_x(phi)!
     n_rings = len(ax_base)
     d_phi = (2.0 * math.pi) / n_segs
 
     def ring_ax_at(ri: int, phi: float) -> float:
         ab = ax_base[ri]
         sh_off = _arm_shoulder_cap_x(phi) - 0.244
-        if 2 <= ri <= 6:
+        if 2 <= ri <= 8:
             if ri == RI_SH:
                 return _arm_shoulder_cap_x(phi)
-            ab = ab + sh_off * gauss(ri, RI_SH, 1.2)
+            ab = ab + sh_off * gauss(ri, RI_SH, 1.45)
         cuff_off = _arm_cuff_x(phi) - 0.572
-        if 12 <= ri <= 18:
+        if 15 <= ri <= 23:
             if ri == RI_CUFF:
                 return _arm_cuff_x(phi)
-            ab = ab + cuff_off * gauss(ri, RI_CUFF, 1.5)
+            ab = ab + cuff_off * gauss(ri, RI_CUFF, 1.8)
         return ab
+
+    # Fixed symmetric columns for dorsal red racing stripe around phi = pi/2 (col 9 out of 36)
+    S_ST0 = 5
+    S_ST1 = 13
 
     v_rings, p_rings, phi_rings, ax_rings = [], [], [], []
     for ri in range(n_rings):
-        phis = [(2.0 * math.pi * s) / n_segs for s in range(n_segs)]
         if RI_SH <= ri <= RI_CUFF:
             sh = _arm_stripe_half(ax_base[ri])
-            targets = [math.pi * 0.5 - sh, math.pi * 0.5 + sh]
-            used = set()
-            for tgt in targets:
-                tgt_w = tgt % (2.0 * math.pi)
-                best_s = min(
-                    range(n_segs),
-                    key=lambda s: abs(angle_diff(phis[s], tgt_w)) if s not in used else 99.0,
-                )
-                if abs(angle_diff(phis[best_s], tgt_w)) < d_phi * 0.65:
-                    phis[best_s] = tgt_w
-                    used.add(best_s)
+            p_lo = math.pi * 0.5 - sh
+            p_hi = math.pi * 0.5 + sh
+            phis = [0.0] * n_segs
+            for s in range(n_segs):
+                if s <= S_ST0:
+                    phis[s] = (s / S_ST0) * p_lo
+                elif s <= S_ST1:
+                    phis[s] = p_lo + ((s - S_ST0) / (S_ST1 - S_ST0)) * (p_hi - p_lo)
+                else:
+                    phis[s] = p_hi + ((s - S_ST1) / (n_segs - S_ST1)) * (2.0 * math.pi - p_hi)
+        else:
+            phis = [(2.0 * math.pi * s) / n_segs for s in range(n_segs)]
         vr, pr, axr = [], [], []
         for s in range(n_segs):
             ph = phis[s]
@@ -2288,14 +2550,10 @@ def build_arm_and_hand(builder: SuitMeshBuilder, side_sign: float):
         for si in range(n_segs):
             sn = (si + 1) % n_segs
             ph0 = phi_rings[ri][si]
-            ph1 = phi_rings[ri][sn]
-            ph2 = phi_rings[ri + 1][sn]
+            ph1 = (2.0 * math.pi) if (si + 1 == n_segs) else phi_rings[ri][sn]
+            ph2 = (2.0 * math.pi) if (si + 1 == n_segs) else phi_rings[ri + 1][sn]
             ph3 = phi_rings[ri + 1][si]
-            phi_m = math.atan2(
-                math.sin(ph0) + math.sin(ph1) + math.sin(ph2) + math.sin(ph3),
-                math.cos(ph0) + math.cos(ph1) + math.cos(ph2) + math.cos(ph3),
-            ) % (2.0 * math.pi)
-            ax_m = 0.25 * (ax_rings[ri][si] + ax_rings[ri][sn] + ax_rings[ri + 1][sn] + ax_rings[ri + 1][si])
+            phi_m = 0.25 * (ph0 + ph1 + ph2 + ph3)
 
             if ri >= RI_CUFF:
                 mat_i = MAT_RED
@@ -2303,28 +2561,25 @@ def build_arm_and_hand(builder: SuitMeshBuilder, side_sign: float):
                 top_ang = abs(angle_diff(phi_m, math.pi * 0.5))
                 mat_i = MAT_RED if top_ang < 1.56 else MAT_NAVY
             else:
-                top_ang = abs(angle_diff(phi_m, math.pi * 0.5))
-                mat_i = MAT_RED if top_ang < _arm_stripe_half(ax_m) else MAT_NAVY
+                # 100% zero-sawtooth exact column assignment for dorsal red arm stripe!
+                mat_i = MAT_RED if (S_ST0 <= si < S_ST1) else MAT_NAVY
 
             quad = [v_rings[ri][si], v_rings[ri][sn], v_rings[ri + 1][sn], v_rings[ri + 1][si]]
             if mat_i == MAT_RED:
-                # Consistent physical micro-hex & webbing density (~3.2cm spacing!)
-                u0 = 1.25 * si / n_segs
-                u1 = 1.25 * (si + 1) / n_segs
+                inv2pi = 1.25 / (2.0 * math.pi)
                 quvs = [
-                    (u0, ax_rings[ri][si] * 3.35),
-                    (u1, ax_rings[ri][sn] * 3.35),
-                    (u1, ax_rings[ri + 1][sn] * 3.35),
-                    (u0, ax_rings[ri + 1][si] * 3.35),
+                    (ph0 * inv2pi, ax_rings[ri][si] * 3.35),
+                    (ph1 * inv2pi, ax_rings[ri][sn] * 3.35),
+                    (ph2 * inv2pi, ax_rings[ri + 1][sn] * 3.35),
+                    (ph3 * inv2pi, ax_rings[ri + 1][si] * 3.35),
                 ]
             else:
-                u0 = 1.45 * si / n_segs
-                u1 = 1.45 * (si + 1) / n_segs
+                inv2pi = 1.45 / (2.0 * math.pi)
                 quvs = [
-                    (u0, ax_rings[ri][si] * 3.10),
-                    (u1, ax_rings[ri][sn] * 3.10),
-                    (u1, ax_rings[ri + 1][sn] * 3.10),
-                    (u0, ax_rings[ri + 1][si] * 3.10),
+                    (ph0 * inv2pi, ax_rings[ri][si] * 3.10),
+                    (ph1 * inv2pi, ax_rings[ri][sn] * 3.10),
+                    (ph2 * inv2pi, ax_rings[ri + 1][sn] * 3.10),
+                    (ph3 * inv2pi, ax_rings[ri + 1][si] * 3.10),
                 ]
             if flip_arm:
                 quad.reverse()
@@ -2342,34 +2597,34 @@ def build_arm_and_hand(builder: SuitMeshBuilder, side_sign: float):
                 tri.reverse()
             builder.add_face(tri, [(0.5, 0.5), (0.6, 0.5), (0.5, 0.6)], MAT_RED, smooth=True)
 
-    # 1a. Beveled carbon-fiber shoulder-cap trim seam framing deltoid transition cleanly!
+    # 1a. Rounded carbon-fiber shoulder-cap trim seam framing deltoid transition cleanly!
     sh_trim = []
-    for s in range(24):
-        phi = 2.0 * math.pi * s / 24
+    for s in range(36):
+        phi = 2.0 * math.pi * s / 36
         ax_sh = _arm_shoulder_cap_x(phi)
-        sh_trim.append(_arm_ring_point(side_sign, ax_sh, phi, inflate=0.0018))
-    builder.add_tube_along_curve(sh_trim, 0.0024, arm_part, MAT_CARBON, radial_segs=4, closed_curve=True)
+        sh_trim.append(_arm_ring_point(side_sign, ax_sh, phi, inflate=0.0016))
+    builder.add_tube_along_curve(sh_trim, 0.0024, arm_part, MAT_CARBON, radial_segs=8, closed_curve=True)
 
-    # 1b. Beveled carbon-fiber gauntlet V-cuff trim piping!
+    # 1b. Rounded carbon-fiber gauntlet V-cuff trim piping!
     cuff_pts = []
-    for s in range(24):
-        phi = 2.0 * math.pi * s / 24
+    for s in range(36):
+        phi = 2.0 * math.pi * s / 36
         cx = _arm_cuff_x(phi)
-        cuff_pts.append(_arm_ring_point(side_sign, cx, phi, inflate=0.0018))
-    builder.add_tube_along_curve(cuff_pts, 0.0025, arm_part, MAT_CARBON, radial_segs=4, closed_curve=True)
+        cuff_pts.append(_arm_ring_point(side_sign, cx, phi, inflate=0.0016))
+    builder.add_tube_along_curve(cuff_pts, 0.0025, arm_part, MAT_CARBON, radial_segs=8, closed_curve=True)
 
-    # 1c. Sleek twin carbon border seams tracing the red dorsal arm stripe!
+    # 1c. Sleek twin rounded carbon border seams tracing the red dorsal arm stripe!
     for stripe_sgn in (-1.0, 1.0):
         stripe_pts = []
-        for k in range(10):
-            t = k / 9.0
+        for k in range(18):
+            t = k / 17.0
             ph_s0 = math.pi * 0.5 + stripe_sgn * _arm_stripe_half(0.24)
             ax_lo = _arm_shoulder_cap_x(ph_s0)
             ax_s = ax_lo + t * (0.560 - ax_lo)
             ph_s = math.pi * 0.5 + stripe_sgn * _arm_stripe_half(ax_s)
             ax_s = min(ax_s, _arm_cuff_x(ph_s))
-            stripe_pts.append(_arm_ring_point(side_sign, ax_s, ph_s, inflate=0.0016))
-        builder.add_tube_along_curve(stripe_pts, 0.0020, arm_part, MAT_CARBON, radial_segs=4, closed_curve=False)
+            stripe_pts.append(_arm_ring_point(side_sign, ax_s, ph_s, inflate=0.0015))
+        builder.add_tube_along_curve(stripe_pts, 0.0020, arm_part, MAT_CARBON, radial_segs=8, closed_curve=False)
 
     # ---- 2. Detailed Brushed-Titanium Mechanical Wrist Web-Shooter ----
     _build_wrist_web_shooter(builder, side_sign, shooter_part)
@@ -2383,7 +2638,7 @@ def build_arm_and_hand(builder: SuitMeshBuilder, side_sign: float):
         (0.814, 0.040, 0.039, 0.016, 0.015,  0.000,  0.002),
         (0.822, 0.026, 0.025, 0.008, 0.008,  0.000,  0.002),
     ]
-    n_p = 24
+    n_p = 32
     p_rings_h, p_uvs_h, p_ao_h = [], [], []
     for ax, ryf, ryb, rzt, rzb, yo, zo in palm_table:
         ring, uvs, aos = [], [], []
@@ -2423,12 +2678,14 @@ def build_arm_and_hand(builder: SuitMeshBuilder, side_sign: float):
         rings_ao=p_ao_h,
     )
 
-    # Faceted Pearlescent-White Armored Dorsal Knuckle Guard Plate (+Z)
+    # Molded Pearlescent-White Armored Dorsal Knuckle Guard Plate (+Z)
     k_pts = [Vector((kx * side_sign, ky, 1.4685)) for kx, ky in [
         (0.772, -0.024), (0.805, -0.026), (0.812, 0.000), (0.805, 0.026), (0.772, 0.022), (0.764, 0.000),
     ]]
     k_nrms = [Vector((0.0, 0.0, 1.0)) for _ in k_pts]
-    builder.add_conformed_beveled_plate(k_pts, k_nrms, 0.0028, 0.0018, hand_part, MAT_WHITE, crown_lift=0.0010)
+    builder.add_conformed_beveled_plate(
+        k_pts, k_nrms, 0.0028, 0.0022, hand_part, MAT_WHITE, crown_lift=0.0010, smooth_molded=True
+    )
 
     # ---- 4. Five Articulated Sculpted Fingers ----
     for fname, _pts, base_r in _FINGER_SPECS:
@@ -2459,7 +2716,7 @@ def build_arm_and_hand(builder: SuitMeshBuilder, side_sign: float):
         samples.append((ctrl[-1] + end_dir * (tip_r * 0.55), 1.04))
         samples.append((ctrl[-1] + end_dir * (tip_r * 0.92), 1.08))
 
-        n_fseg = 10
+        n_fseg = 12
         f_rings, f_uvs = [], []
         for idx, (pt, u) in enumerate(samples):
             if idx == 0:
@@ -2512,7 +2769,7 @@ def _build_wrist_web_shooter(builder: SuitMeshBuilder, side_sign: float, part: s
     - Precision underside articulated spinneret nozzle with stepped heat-shroud & recessed bore
     - Dorsal chamfered titanium bezel framing the subtle glowing cyan status LED bar
     """
-    n_s = 28
+    n_s = 32
     # Multi-stepped CNC-machined brushed-titanium cuff with tight crisp chamfer shoulders
     band_profile = [
         (0.678,  0.0004, MAT_CARBON),
@@ -2563,7 +2820,7 @@ def _build_wrist_web_shooter(builder: SuitMeshBuilder, side_sign: float, part: s
         (0.738, 0.0032, MAT_CARBON),
         (0.728, 0.0028, MAT_CARBON),
     ]
-    n_noz = 24
+    n_noz = 28
     np_rings, nu_rings = [], []
     for ax, rad, _ in noz_profile:
         rp, ru = [], []
@@ -2604,10 +2861,10 @@ def _build_wrist_web_shooter(builder: SuitMeshBuilder, side_sign: float, part: s
         cr, cu = [], []
         for ax, rad, _ in cart_prof:
             rp, ru = [], []
-            for s in range(18):
-                a = 2.0 * math.pi * s / 18
+            for s in range(24):
+                a = 2.0 * math.pi * s / 24
                 rp.append(Vector((ax * side_sign, cy - math.cos(a) * rad, cz + math.sin(a) * rad)))
-                ru.append((s / 18, ax * 18.0))
+                ru.append((s / 24, ax * 18.0))
             ru.append((1.0, ax * 18.0))
             cr.append(rp)
             cu.append(ru)
@@ -2730,28 +2987,28 @@ def _leg_muscle_ao(z: float, theta: float) -> float:
 
 
 def build_leg_and_boot(builder: SuitMeshBuilder, side_sign: float):
-    """Build 32x28 sculpted muscular leg, seam-aligned red acrobat boot, beveled trim & treaded sole."""
+    """Build 36x28 sculpted muscular PS5 leg, seam-aligned red acrobat boot, rounded trim & treaded sole."""
     side_tag = "L" if side_sign < 0 else "R"
     leg_part = f"leg_{side_tag}"
     foot_part = f"foot_{side_tag}"
 
-    n_segs = 28
+    n_segs = 36
     z_base = [
-        0.068, 0.096, 0.136, 0.180, 0.228, 0.276, 0.324, 0.368,
-        0.412,  # RI_BOOT = 8 -> warps smoothly to exact _boot_top_z(theta)!
-        0.454, 0.486, 0.514, 0.550, 0.592, 0.638, 0.688, 0.740,
-        0.794, 0.848, 0.896, 0.934, 0.968,
+        0.068, 0.090, 0.118, 0.150, 0.184, 0.220, 0.258, 0.296, 0.334, 0.372,
+        0.412,  # RI_BOOT = 10 -> warps smoothly to exact _boot_top_z(theta)!
+        0.448, 0.478, 0.502, 0.528, 0.560, 0.596, 0.634, 0.674, 0.716, 0.758,
+        0.800, 0.842, 0.882, 0.916, 0.944, 0.968,
     ]
-    RI_BOOT = 8
+    RI_BOOT = 10
     n_rings = len(z_base)
 
     def ring_z_at(ri: int, theta: float) -> float:
         zb = z_base[ri]
         off = _boot_top_z(theta) - 0.412
-        if 5 <= ri <= 11:
+        if 6 <= ri <= 14:
             if ri == RI_BOOT:
                 return _boot_top_z(theta)
-            return zb + off * gauss(ri, RI_BOOT, 1.45)
+            return zb + off * gauss(ri, RI_BOOT, 1.8)
         return zb
 
     v_rings, p_rings, z_rings = [], [], []
@@ -2809,30 +3066,30 @@ def build_leg_and_boot(builder: SuitMeshBuilder, side_sign: float):
                 tri.reverse()
             builder.add_face(tri, [(0.1, 0.1), (0.2, 0.1), (0.1, 0.2)], m_cap, smooth=True)
 
-    # Beveled carbon boot-cuff piping ring tracing exact heroic V-peak!
+    # Rounded carbon boot-cuff piping ring tracing exact heroic V-peak!
     cuff_pts = []
-    for s in range(26):
-        th = 2.0 * math.pi * s / 26
+    for s in range(36):
+        th = 2.0 * math.pi * s / 36
         zb = _boot_top_z(th)
-        cuff_pts.append(_leg_ring_point(side_sign, zb, th, inflate=0.0018))
-    builder.add_tube_along_curve(cuff_pts, 0.0026, leg_part, MAT_CARBON, radial_segs=4, closed_curve=True)
+        cuff_pts.append(_leg_ring_point(side_sign, zb, th, inflate=0.0016))
+    builder.add_tube_along_curve(cuff_pts, 0.0026, leg_part, MAT_CARBON, radial_segs=8, closed_curve=True)
 
-    # Sleek beveled outer-thigh tactical carbon armor seam + subtle knee trim
+    # Sleek rounded outer-thigh tactical carbon armor seam + subtle knee trim
     thigh_seam = []
-    for k in range(12):
-        t = k / 11.0
+    for k in range(20):
+        t = k / 19.0
         zs = 0.415 + t * 0.470
         th_s = 1.50 - 0.18 * math.sin(t * math.pi)
-        thigh_seam.append(_leg_ring_point(side_sign, zs, th_s, inflate=0.0016))
-    builder.add_tube_along_curve(thigh_seam, 0.0022, leg_part, MAT_CARBON, radial_segs=4, closed_curve=False)
+        thigh_seam.append(_leg_ring_point(side_sign, zs, th_s, inflate=0.0015))
+    builder.add_tube_along_curve(thigh_seam, 0.0022, leg_part, MAT_CARBON, radial_segs=8, closed_curve=False)
 
-    # Sleek beveled carbon ankle-guard collar cleanly bridging shin & acrobat boot!
+    # Sleek rounded carbon ankle-guard collar cleanly bridging shin & acrobat boot!
     ankle_pts = []
-    for s in range(22):
-        th = 2.0 * math.pi * s / 22
+    for s in range(32):
+        th = 2.0 * math.pi * s / 32
         za = 0.098 - 0.012 * math.cos(th)
-        ankle_pts.append(_leg_ring_point(side_sign, za, th, inflate=0.0018))
-    builder.add_tube_along_curve(ankle_pts, 0.0022, foot_part, MAT_CARBON, radial_segs=4, closed_curve=True)
+        ankle_pts.append(_leg_ring_point(side_sign, za, th, inflate=0.0016))
+    builder.add_tube_along_curve(ankle_pts, 0.0022, foot_part, MAT_CARBON, radial_segs=8, closed_curve=True)
 
     # ---- 2. Sculpted Athletic Acrobat Boot Upper (heel Y=+0.052 to toe Y=-0.192) ----
     boot_slices = [
@@ -2846,7 +3103,7 @@ def build_leg_and_boot(builder: SuitMeshBuilder, side_sign: float):
         (-0.176, 0.032, 0.031, 0.017, 0.037,  0.000),  # sleek toe taper
         (-0.192, 0.017, 0.017, 0.021, 0.031, -0.002),  # aerodynamic toe tip
     ]
-    n_b = 24
+    n_b = 32
     b_rings, b_uvs, b_ao = [], [], []
     cx_base = 0.100 * side_sign
     for y, wo, wi, zb, zt, xo in boot_slices:
@@ -3254,7 +3511,7 @@ REQUIRED_MATERIALS = [
 
 
 def export_hero_glb(out_glb: str, keep_armature: bool = True):
-    """Export rigged PS5 hero GLB with compact high-quality JPEG textures, COLOR_0 AO & 4-bone skinning."""
+    """Export rigged PS5 hero GLB with LOSSLESS PNG normal maps, compact high-quality JPEG albedo/RM, COLOR_0 AO & 4-bone skinning."""
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
     bpy.ops.export_scene.gltf(
         filepath=out_glb,
@@ -3265,9 +3522,7 @@ def export_hero_glb(out_glb: str, keep_armature: bool = True):
         export_normals=True,
         export_tangents=False,
         export_materials="EXPORT",
-        export_image_format="JPEG",
-        export_image_quality=78,
-        export_jpeg_quality=78,
+        export_image_format="AUTO",
         export_vertex_color="MATERIAL",
         export_skins=keep_armature,
         export_all_influences=False,
@@ -3346,13 +3601,30 @@ def verify_glb(glb_path: str):
     has_color0 = any("COLOR_0" in p.get("attributes", {}) for p in suit_mesh.get("primitives", []))
     assert has_color0, "Missing COLOR_0 muscle cavity AO attribute on HeroSpider_Suit!"
 
+    # Verify ALL normal maps exported as 100% lossless PNG (zero JPEG blockiness!)
+    nrm_imgs = [im for im in gltf.get("images", []) if "_nrm" in im.get("name", "")]
+    assert len(nrm_imgs) >= 7, f"Expected >=7 normal maps, found {len(nrm_imgs)}"
+    bad_nrm = [im.get("name") for im in nrm_imgs if im.get("mimeType") != "image/png"]
+    assert not bad_nrm, f"Normal maps NOT exported as lossless PNG: {bad_nrm}"
+
+    # Verify total glTF vertex count stays compact (<= 38,000 verts)
+    accessors = gltf.get("accessors", [])
+    total_verts = 0
+    for mesh in gltf.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            pos_acc = prim.get("attributes", {}).get("POSITION")
+            if pos_acc is not None:
+                total_verts += accessors[pos_acc]["count"]
+    assert total_verts <= 38000, f"Total glTF vertex count exceeds 38k budget: {total_verts}"
+
     size_kb = os.path.getsize(glb_path) / 1024.0
-    assert size_kb < 2252.8, f"GLB exceeds 2.2 MB limit: {size_kb:.1f} KB"
+    assert size_kb <= 4608.0, f"GLB exceeds 4.5 MB limit: {size_kb:.1f} KB"
 
     img_bytes = sum(gltf["bufferViews"][im["bufferView"]]["byteLength"] for im in gltf.get("images", []))
     print(
-        f"[VERIFY OK] GLB={size_kb:.1f} KB (textures={img_bytes / 1024.0:.1f} KB, "
-        f"images={len(gltf.get('images', []))}) | skins={len(skins)} ({joint_count} joints) | COLOR_0=OK"
+        f"[VERIFY OK] GLB={size_kb:.1f} KB ({size_kb / 1024.0:.2f} MB) | verts={total_verts} | "
+        f"textures={img_bytes / 1024.0:.1f} KB (images={len(gltf.get('images', []))}, lossless PNG nrms={len(nrm_imgs)}) | "
+        f"skins={len(skins)} ({joint_count} joints) | COLOR_0=OK"
     )
     print(f"[VERIFY OK] All 50 exact IK bones + 7 PBR materials + Head-parented eyes verified!")
 
@@ -3452,6 +3724,17 @@ def main():
 
     left_eye_obj, left_eye_pos = build_eye_lens_object("LeftEyeLens", -1.0, materials)
     right_eye_obj, right_eye_pos = build_eye_lens_object("RightEyeLens", 1.0, materials)
+
+    # Bake silky-smooth area+angle Weighted Normals cleanly into mesh data BEFORE Armature binding!
+    for wn_obj in (suit_obj, left_eye_obj, right_eye_obj):
+        bpy.ops.object.select_all(action="DESELECT")
+        wn_obj.select_set(True)
+        bpy.context.view_layer.objects.active = wn_obj
+        wn_mod = wn_obj.modifiers.new(name="WeightedNormal", type="WEIGHTED_NORMAL")
+        wn_mod.mode = "FACE_AREA_WITH_ANGLE"
+        wn_mod.weight = 50
+        wn_mod.keep_sharp = False
+        bpy.ops.object.modifier_apply(modifier=wn_mod.name)
 
     arm_obj = build_armature()
 

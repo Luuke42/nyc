@@ -66,6 +66,9 @@ export interface SuperHeroNycDebugApi {
   spawnEncounter: (kind?: EncounterLocationKind) => boolean;
   clearEncounter: () => void;
   getCombatTelemetry: () => CombatTelemetry;
+  getNearestPedestrians?: (
+    maxCount?: number
+  ) => Array<{ x: number; y: number; z: number; yaw: number; archetype: number }>;
   getSpawns: () => SpawnPoint[];
   getLandmarks: () => typeof MANHATTAN_LANDMARKS;
   getTelemetry: () => {
@@ -687,7 +690,7 @@ async function bootstrap(): Promise<void> {
 
   // 9. Expose Automation / Robot-Swinger Debug API
   window.__SUPER_HERO_NYC__ = {
-    version: '2.4.0',
+    version: '2.5.0',
     isReady: () => worldReady && streamer.getLoadedTileCount() > 0,
     startNow: () => {
       playing = true;
@@ -728,6 +731,8 @@ async function bootstrap(): Promise<void> {
       enemyManager.clearEncounter();
     },
     getCombatTelemetry: () => enemyManager.getCombatTelemetry(),
+    getNearestPedestrians: (maxCount = 12) =>
+      livingCity.getNearestPedestrians(heroController.state.position, maxCount),
     getSpawns: () => spawns,
     getLandmarks: () => MANHATTAN_LANDMARKS,
     getTelemetry: () => {

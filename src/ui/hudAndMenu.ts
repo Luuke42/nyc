@@ -25,7 +25,7 @@ export interface HudCallbacks {
   onSpawnEncounter?: (kind: 'street' | 'rooftop') => void;
 }
 
-const APP_VERSION = 'v2.4.0';
+const APP_VERSION = 'v2.5.0';
 
 const CAMERA_LABELS: Record<CameraMode, string> = {
   'third-person': '3RD',

@@ -69,11 +69,11 @@ interface HeroVrTextureSet {
 }
 
 interface HeroVrSharedMaterials {
-  redWeb: THREE.MeshStandardMaterial;
-  navyTech: THREE.MeshStandardMaterial;
-  carbonGrip: THREE.MeshStandardMaterial;
-  gunmetal: THREE.MeshStandardMaterial;
-  pearlArmor: THREE.MeshStandardMaterial;
+  redWeb: THREE.MeshPhysicalMaterial;
+  navyTech: THREE.MeshPhysicalMaterial;
+  carbonGrip: THREE.MeshPhysicalMaterial;
+  gunmetal: THREE.MeshPhysicalMaterial;
+  pearlArmor: THREE.MeshPhysicalMaterial;
   all: THREE.Material[];
 }
 
@@ -179,6 +179,7 @@ interface HandRuntimeState {
   prevLocalPos: THREE.Vector3;
   // Procedural animation state
   thwipBlend: number;
+  fistBlend: number;
   recoilOffset: number;
   recoilVel: number;
   lockFlash: number;
@@ -311,7 +312,7 @@ function pulseGamepadHaptics(
 }
 
 // ---------------------------------------------------------------------------
-// Procedural PS5 VR2 / Film-Reference 512px PBR Suit Textures
+// Procedural PS VR2 / Insomniac Triple-A 1024px PBR Suit Textures
 // ---------------------------------------------------------------------------
 
 /**
@@ -351,7 +352,8 @@ function evalPeriodicHexEdge(u: number, v: number, cols: number, rows: number): 
 function buildNormalDataTexture(
   height: Float32Array,
   size: number,
-  strength: number
+  strength: number,
+  anisotropy = 8
 ): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   const mask = size - 1;
@@ -398,7 +400,7 @@ function buildNormalDataTexture(
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 4;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
@@ -406,7 +408,8 @@ function buildNormalDataTexture(
 function makeRgbaTexture(
   data: Uint8Array,
   size: number,
-  colorSpace: THREE.ColorSpace
+  colorSpace: THREE.ColorSpace,
+  anisotropy = 8
 ): THREE.DataTexture {
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
@@ -415,24 +418,24 @@ function makeRgbaTexture(
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 4;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * Generates high-frequency 512px PBR textures (Albedo, Sobel Normal, glTF-packed ORM [AO/Rough/Metal])
- * for PS5 VR2 / Insomniac AAA close-up forearms, gloved hands, carbon palms, and brushed-titanium web-shooters.
+ * Generates high-frequency PBR textures (1024px crimson micro-hex + 512px navy/carbon/titanium + 256px pearl)
+ * with Albedo, Sobel Normal, and glTF-packed ORM [AO/Rough/Metal] for PS VR2 / Insomniac AAA close-up hands.
  */
 function createHeroSuitPBRTextures(): HeroVrTextureSet {
   const all: THREE.DataTexture[] = [];
   const TWO_PI = Math.PI * 2;
 
   // -------------------------------------------------------------------------
-  // 1. 512px Hero Crimson Micro-Hex Ballistic Cloth + Razor-Thin Metallic Gunmetal Webbing
-  //    (48x28 exact regular honeycomb + 8x8 curved catenary gunmetal spider-web lattice)
+  // 1. 1024px Hero Crimson Micro-Hex Ballistic Cloth + Razor-Thin Metallic Gunmetal Webbing
+  //    (48x28 exact regular honeycomb + woven nylon micro-twill + 8x8 catenary gunmetal spider-web lattice)
   // -------------------------------------------------------------------------
-  const sRed = 512;
+  const sRed = 1024;
   const redAlb = new Uint8Array(sRed * sRed * 4);
   const redOrm = new Uint8Array(sRed * sRed * 4);
   const redH = new Float32Array(sRed * sRed);
@@ -444,14 +447,15 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
 
       // Exact regular micro-hex ballistic cloth weave (48 cols x 28 rows ≈ 1.7143 -> perfect hexagons)
       const hexEdge = evalPeriodicHexEdge(u, v, 48, 28);
-      const hexPad = smoothstep(0.035, 0.14, hexEdge);
-      const hexDome = smoothstep(0.035, 0.42, hexEdge);
-      // Ultra-fine woven ballistic nylon fiber micro-twill inside each hex pod
+      const hexPad = smoothstep(0.030, 0.125, hexEdge);
+      const hexDome = smoothstep(0.030, 0.42, hexEdge);
+      // Ultra-fine 1024px woven ballistic nylon fiber micro-twill inside each hex pod
       const fabricTwill =
         0.5 +
-        0.28 * Math.sin((u * 192.0 + v * 192.0) * TWO_PI) +
-        0.22 * Math.sin((u * 192.0 - v * 192.0) * TWO_PI);
-      const clothHeight = hexPad * (0.26 + 0.12 * hexDome) + fabricTwill * 0.045 * hexPad;
+        0.24 * Math.sin((u * 192.0 + v * 192.0) * TWO_PI) +
+        0.18 * Math.sin((u * 192.0 - v * 192.0) * TWO_PI) +
+        0.08 * Math.sin((u * 256.0 + v * 128.0) * TWO_PI);
+      const clothHeight = hexPad * (0.28 + 0.13 * hexDome) + fabricTwill * 0.055 * hexPad;
 
       // Razor-thin raised metallic gunmetal webbing lines:
       // 8 radial longitudinal spokes at uWebCell=0/1 + 8 curved catenary orb-web transverse arcs
@@ -465,29 +469,29 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
       const vWebCell = vWebRaw < 0 ? vWebRaw + 1.0 : vWebRaw;
       const distV = Math.abs(vWebCell - 0.5) / Math.hypot(1.0, archSlope);
 
-      // Razor-thin metallic filament half-width (~1.1mm real-world width -> crisp 2.2px core in 512px)
-      const halfW = 0.0165;
+      // Razor-thin metallic filament half-width (~1.05mm real-world width -> crisp 4.0px beveled ridge in 1024px)
+      const halfW = 0.0155;
       const dWeb = distU < distV ? distU : distV;
       const webNorm = clamp(dWeb / halfW, 0.0, 1.0);
-      const webMask = 1.0 - smoothstep(0.68, 1.05, dWeb / halfW);
+      const webMask = 1.0 - smoothstep(0.72, 1.04, dWeb / halfW);
       // Rounded convex beveled cylindrical metallic ridge profile
       const webRidge = webMask > 0.001 ? Math.sqrt(Math.max(0.0, 1.0 - webNorm * webNorm)) * webMask : 0.0;
       // Subtle recessed stitch channel hugging both flanks of every gunmetal webbing strand
       const stitchChannel =
         (1.0 - webMask) *
-        (1.0 - smoothstep(halfW * 0.95, halfW * 2.45, dWeb)) *
-        smoothstep(halfW * 0.72, halfW * 1.15, dWeb);
+        (1.0 - smoothstep(halfW * 0.95, halfW * 2.35, dWeb)) *
+        smoothstep(halfW * 0.72, halfW * 1.12, dWeb);
 
       // Rich deep Insomniac Advanced Suit crimson on hex cloth vs anodized metallic gunmetal webbing
-      const clothAo = (0.72 + 0.28 * hexPad) * (0.94 + 0.06 * fabricTwill) * (1.0 - 0.34 * stitchChannel);
-      const clothR = 0.78 * clothAo;
-      const clothG = 0.092 * clothAo;
-      const clothB = 0.128 * clothAo;
+      const clothAo = (0.71 + 0.29 * hexPad) * (0.93 + 0.07 * fabricTwill) * (1.0 - 0.36 * stitchChannel);
+      const clothR = 0.79 * clothAo;
+      const clothG = 0.090 * clothAo;
+      const clothB = 0.126 * clothAo;
 
       // Dark anodized CNC gunmetal-titanium webbing with bright beveled crest reflection
-      const gunCrest = 0.78 + 0.38 * webRidge;
-      const gunR = 0.175 * gunCrest;
-      const gunG = 0.195 * gunCrest;
+      const gunCrest = 0.76 + 0.42 * webRidge;
+      const gunR = 0.170 * gunCrest;
+      const gunG = 0.192 * gunCrest;
       const gunB = 0.235 * gunCrest;
 
       const r = clothR * (1.0 - webMask) + gunR * webMask;
@@ -501,15 +505,15 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
       redAlb[o + 2] = Math.round(clamp(b * 255, 0, 255));
       redAlb[o + 3] = 255;
 
-      // Sculpted heightfield: recessed stitch trough (-0.14), raised micro-hex cloth, proud metallic web ridge
-      redH[idx] = clothHeight * (1.0 - webMask) - stitchChannel * 0.14 + webRidge * 0.92;
+      // Sculpted heightfield: recessed stitch trough (-0.15), raised micro-hex cloth, proud metallic web ridge
+      redH[idx] = clothHeight * (1.0 - webMask) - stitchChannel * 0.15 + webRidge * 0.96;
 
-      // Packed glTF ORM: R = micro-AO, G = roughness (cloth ~0.56 matte vs gunmetal web ~0.20 crisp!), B = metalness
-      const aoVal = clamp((0.78 + 0.22 * hexPad) * (1.0 - 0.30 * stitchChannel), 0.35, 1.0);
-      const roughCloth = clamp(0.62 - 0.11 * hexPad - 0.04 * fabricTwill + 0.12 * stitchChannel, 0.36, 0.82);
-      const roughGun = clamp(0.28 - 0.10 * webRidge, 0.14, 0.34);
+      // Packed glTF ORM: R = micro-AO, G = roughness (cloth ~0.55 matte vs gunmetal web ~0.18 crisp!), B = metalness
+      const aoVal = clamp((0.77 + 0.23 * hexPad) * (1.0 - 0.32 * stitchChannel), 0.35, 1.0);
+      const roughCloth = clamp(0.61 - 0.11 * hexPad - 0.05 * fabricTwill + 0.13 * stitchChannel, 0.35, 0.82);
+      const roughGun = clamp(0.26 - 0.10 * webRidge, 0.13, 0.32);
       const roughVal = roughCloth * (1.0 - webMask) + roughGun * webMask;
-      const metalVal = 0.06 * (1.0 - webMask) + 0.88 * webMask;
+      const metalVal = 0.06 * (1.0 - webMask) + 0.90 * webMask;
 
       redOrm[o] = Math.round(aoVal * 255);
       redOrm[o + 1] = Math.round(clamp(roughVal, 0.12, 0.90) * 255);
@@ -517,9 +521,9 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
       redOrm[o + 3] = 255;
     }
   }
-  const redWebAlbedo = makeRgbaTexture(redAlb, sRed, THREE.SRGBColorSpace);
-  const redWebNormal = buildNormalDataTexture(redH, sRed, 4.2);
-  const redWebOrm = makeRgbaTexture(redOrm, sRed, THREE.NoColorSpace);
+  const redWebAlbedo = makeRgbaTexture(redAlb, sRed, THREE.SRGBColorSpace, 8);
+  const redWebNormal = buildNormalDataTexture(redH, sRed, 7.2, 8);
+  const redWebOrm = makeRgbaTexture(redOrm, sRed, THREE.NoColorSpace, 8);
   all.push(redWebAlbedo, redWebNormal, redWebOrm);
 
   // -------------------------------------------------------------------------
@@ -720,10 +724,10 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
 
       const idx = rowOff + x;
       const o = idx * 4;
-      // Cool machined brushed-titanium silver-gunmetal albedo
-      gunAlb[o] = Math.round(clamp(0.46 * shade * 255, 0, 255));
-      gunAlb[o + 1] = Math.round(clamp(0.50 * shade * 255, 0, 255));
-      gunAlb[o + 2] = Math.round(clamp(0.58 * shade * 255, 0, 255));
+      // Sleek machined brushed dark-titanium albedo
+      gunAlb[o] = Math.round(clamp(0.40 * shade * 255, 0, 255));
+      gunAlb[o + 1] = Math.round(clamp(0.44 * shade * 255, 0, 255));
+      gunAlb[o + 2] = Math.round(clamp(0.52 * shade * 255, 0, 255));
       gunAlb[o + 3] = 255;
 
       gunH[idx] =
@@ -736,16 +740,17 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
         0.38 * boltSocket;
 
       const aoVal = clamp(0.96 - 0.55 * recess - 0.14 * (1.0 - knurl) * knurlBand, 0.25, 1.0);
-      const roughVal = clamp(
-        0.25 + 0.07 * (1.0 - brush) - 0.09 * highlightEdge + 0.34 * recess + 0.08 * knurlBand,
-        0.13,
-        0.68
+      // Normalized modulation factors so MeshPhysicalMaterial (roughness=0.24, metalness=0.92) hits exact PBR targets
+      const roughMod = clamp(
+        0.92 + 0.08 * (1.0 - brush) - 0.16 * highlightEdge + 0.14 * recess + 0.08 * knurlBand,
+        0.72,
+        1.0
       );
-      const metalVal = clamp(0.94 * (1.0 - recess * 0.72), 0.24, 0.96);
+      const metalMod = clamp(1.0 - recess * 0.68, 0.30, 1.0);
 
       gunOrm[o] = Math.round(aoVal * 255);
-      gunOrm[o + 1] = Math.round(roughVal * 255);
-      gunOrm[o + 2] = Math.round(metalVal * 255);
+      gunOrm[o + 1] = Math.round(roughMod * 255);
+      gunOrm[o + 2] = Math.round(metalMod * 255);
       gunOrm[o + 3] = 255;
     }
   }
@@ -780,11 +785,12 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
 
       pearlH[idx] = 0.5 + 0.08 * brush - 0.38 * bandGroove;
 
-      const roughVal = clamp(0.21 + 0.07 * (1.0 - brush) + 0.24 * bandGroove, 0.14, 0.54);
-      const metalVal = clamp(0.68 * (1.0 - bandGroove * 0.55), 0.28, 0.74);
+      // Normalized modulation factors so MeshPhysicalMaterial (roughness=0.22, metalness=0.42) hits exact PBR targets
+      const roughMod = clamp(0.88 + 0.12 * (1.0 - brush) + 0.12 * bandGroove, 0.76, 1.0);
+      const metalMod = clamp(1.0 - bandGroove * 0.48, 0.50, 1.0);
       pearlOrmBuf[o] = Math.round((0.95 - 0.35 * bandGroove) * 255);
-      pearlOrmBuf[o + 1] = Math.round(roughVal * 255);
-      pearlOrmBuf[o + 2] = Math.round(metalVal * 255);
+      pearlOrmBuf[o + 1] = Math.round(roughMod * 255);
+      pearlOrmBuf[o + 2] = Math.round(metalMod * 255);
       pearlOrmBuf[o + 3] = 255;
     }
   }
@@ -814,55 +820,79 @@ function createHeroSuitPBRTextures(): HeroVrTextureSet {
 }
 
 function createHeroSharedMaterials(tex: HeroVrTextureSet): HeroVrSharedMaterials {
-  // All 5 materials use glTF-packed ORM (G = roughnessMap, B = metalnessMap) -> true per-pixel PBR contrast
-  const redWeb = new THREE.MeshStandardMaterial({
+  // PS VR2 / Insomniac Triple-A MeshPhysicalMaterial suite with fabric sheen, clearcoat & ORM micro-detail
+  const redWeb = new THREE.MeshPhysicalMaterial({
     map: tex.redWebAlbedo,
     normalMap: tex.redWebNormal,
-    normalScale: new THREE.Vector2(1.18, 1.18),
+    normalScale: new THREE.Vector2(1.22, 1.22),
     roughnessMap: tex.redWebOrm,
     metalnessMap: tex.redWebOrm,
     roughness: 1.0,
     metalness: 1.0,
+    sheen: 0.62,
+    sheenRoughness: 0.38,
+    sheenColor: new THREE.Color(0xff5260),
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.44,
+    envMapIntensity: 1.25,
   });
 
-  const navyTech = new THREE.MeshStandardMaterial({
+  const navyTech = new THREE.MeshPhysicalMaterial({
     map: tex.navyTechAlbedo,
     normalMap: tex.navyTechNormal,
-    normalScale: new THREE.Vector2(1.05, 1.05),
+    normalScale: new THREE.Vector2(1.08, 1.08),
     roughnessMap: tex.navyTechOrm,
     metalnessMap: tex.navyTechOrm,
     roughness: 1.0,
     metalness: 1.0,
+    sheen: 0.50,
+    sheenRoughness: 0.44,
+    sheenColor: new THREE.Color(0x3a6ce8),
+    clearcoat: 0.10,
+    clearcoatRoughness: 0.52,
+    envMapIntensity: 1.18,
   });
 
-  const carbonGrip = new THREE.MeshStandardMaterial({
+  const carbonGrip = new THREE.MeshPhysicalMaterial({
     map: tex.carbonAlbedo,
     normalMap: tex.carbonNormal,
-    normalScale: new THREE.Vector2(1.15, 1.15),
+    normalScale: new THREE.Vector2(1.18, 1.18),
     roughnessMap: tex.carbonOrm,
     metalnessMap: tex.carbonOrm,
     roughness: 1.0,
     metalness: 1.0,
+    clearcoat: 0.48,
+    clearcoatRoughness: 0.28,
+    sheen: 0.22,
+    sheenRoughness: 0.42,
+    sheenColor: new THREE.Color(0x7c90b2),
+    envMapIntensity: 1.25,
   });
 
-  const gunmetal = new THREE.MeshStandardMaterial({
+  const gunmetal = new THREE.MeshPhysicalMaterial({
     map: tex.gunmetalAlbedo,
     normalMap: tex.gunmetalNormal,
-    normalScale: new THREE.Vector2(1.0, 1.0),
+    normalScale: new THREE.Vector2(1.05, 1.05),
     roughnessMap: tex.gunmetalOrm,
     metalnessMap: tex.gunmetalOrm,
-    roughness: 1.0,
-    metalness: 1.0,
+    roughness: 0.24,
+    metalness: 0.92,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.24,
+    envMapIntensity: 1.45,
   });
 
-  const pearlArmor = new THREE.MeshStandardMaterial({
+  const pearlArmor = new THREE.MeshPhysicalMaterial({
     map: tex.pearlAlbedo,
     normalMap: tex.pearlNormal,
-    normalScale: new THREE.Vector2(0.75, 0.75),
+    normalScale: new THREE.Vector2(0.80, 0.80),
     roughnessMap: tex.pearlOrm,
     metalnessMap: tex.pearlOrm,
-    roughness: 1.0,
-    metalness: 1.0,
+    roughness: 0.22,
+    metalness: 0.42,
+    clearcoat: 0.90,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 1.4,
   });
 
   return {
@@ -1112,7 +1142,7 @@ function buildZAxisLatheGeometry(
 }
 
 /**
- * Builds a crisp chamfered beveled armor plate in XZ plane arched gently along X.
+ * Builds a crisp chamfered beveled armor plate in XZ plane arched gently along X (and optional Z slope).
  */
 function buildBeveledPlateGeometry(
   outlineXZ: Array<[number, number]>,
@@ -1120,7 +1150,8 @@ function buildBeveledPlateGeometry(
   thickness: number,
   bevelScale: number,
   archDropX: number,
-  outwardSignY: number
+  outwardSignY: number,
+  slopeZ = 0
 ): THREE.BufferGeometry {
   const n = outlineXZ.length;
   let cx = 0;
@@ -1136,12 +1167,12 @@ function buildBeveledPlateGeometry(
   const topPts: THREE.Vector3[] = [];
   for (let i = 0; i < n; i++) {
     const [x, z] = outlineXZ[i];
-    const dropBase = -archDropX * (x - cx) * (x - cx) * outwardSignY;
+    const dropBase = -archDropX * (x - cx) * (x - cx) * outwardSignY + slopeZ * (z - cz);
     basePts.push(new THREE.Vector3(x, ySurface + dropBase, z));
 
     const tx = cx + (x - cx) * bevelScale;
     const tz = cz + (z - cz) * bevelScale;
-    const dropTop = -archDropX * (tx - cx) * (tx - cx) * outwardSignY;
+    const dropTop = -archDropX * (tx - cx) * (tx - cx) * outwardSignY + slopeZ * (tz - cz);
     topPts.push(new THREE.Vector3(tx, ySurface + dropTop + thickness * outwardSignY, tz));
   }
 
@@ -1155,7 +1186,14 @@ function buildBeveledPlateGeometry(
   ): void => {
     const tri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): void => {
       positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
-      uvs.push(a.x * 12, a.z * 12, b.x * 12, b.z * 12, c.x * 12, c.z * 12);
+      uvs.push(
+        a.x * 12 + 0.5,
+        a.z * 12 + 0.5,
+        b.x * 12 + 0.5,
+        b.z * 12 + 0.5,
+        c.x * 12 + 0.5,
+        c.z * 12 + 0.5
+      );
     };
     if (outwardSignY > 0) {
       tri(p0, p1, p2);
@@ -1172,39 +1210,34 @@ function buildBeveledPlateGeometry(
     addQuad(basePts[i], basePts[j], topPts[j], topPts[i]);
   }
 
-  // Flat top cap fan from centroid
+  // Planar-UV top cap fan from centroid (seamless 2x2 woven carbon & brushed pearl orientation)
   const topCenter = new THREE.Vector3();
   for (let i = 0; i < n; i++) topCenter.add(topPts[i]);
   topCenter.divideScalar(n);
 
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    if (outwardSignY > 0) {
-      positions.push(
-        topCenter.x,
-        topCenter.y,
-        topCenter.z,
-        topPts[i].x,
-        topPts[i].y,
-        topPts[i].z,
-        topPts[j].x,
-        topPts[j].y,
-        topPts[j].z
-      );
-    } else {
-      positions.push(
-        topCenter.x,
-        topCenter.y,
-        topCenter.z,
-        topPts[j].x,
-        topPts[j].y,
-        topPts[j].z,
-        topPts[i].x,
-        topPts[i].y,
-        topPts[i].z
-      );
-    }
-    uvs.push(0.5, 0.5, 0.8, 0.5, 0.5, 0.8);
+    const pA = outwardSignY > 0 ? topPts[i] : topPts[j];
+    const pB = outwardSignY > 0 ? topPts[j] : topPts[i];
+    positions.push(
+      topCenter.x,
+      topCenter.y,
+      topCenter.z,
+      pA.x,
+      pA.y,
+      pA.z,
+      pB.x,
+      pB.y,
+      pB.z
+    );
+    uvs.push(
+      topCenter.x * 12 + 0.5,
+      topCenter.z * 12 + 0.5,
+      pA.x * 12 + 0.5,
+      pA.z * 12 + 0.5,
+      pB.x * 12 + 0.5,
+      pB.z * 12 + 0.5
+    );
   }
 
   const geo = new THREE.BufferGeometry();
@@ -1212,6 +1245,124 @@ function buildBeveledPlateGeometry(
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
   return geo;
+}
+
+/**
+ * Merges multiple non-indexed BufferGeometries (with precomputed normals) into a single
+ * non-indexed BufferGeometry (0 extra draw calls) and disposes the temporary inputs.
+ */
+function mergeNonIndexedGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  for (let i = 0; i < geos.length; i++) {
+    totalVerts += geos[i].getAttribute('position').count;
+  }
+  const posArr = new Float32Array(totalVerts * 3);
+  const nrmArr = new Float32Array(totalVerts * 3);
+  const uvArr = new Float32Array(totalVerts * 2);
+
+  let vertOff = 0;
+  for (let i = 0; i < geos.length; i++) {
+    const g = geos[i];
+    const pos = g.getAttribute('position');
+    const nrm = g.getAttribute('normal');
+    const uv = g.getAttribute('uv');
+    posArr.set(pos.array as Float32Array, vertOff * 3);
+    nrmArr.set(nrm.array as Float32Array, vertOff * 3);
+    uvArr.set(uv.array as Float32Array, vertOff * 2);
+    vertOff += pos.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(nrmArr, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  return merged;
+}
+
+/**
+ * Merges non-indexed beveled armor plates into an existing indexed multi-group BufferGeometry's
+ * target material group so ZERO extra draw calls are added and both smooth & faceted normals stay crisp.
+ */
+function mergePlatesIntoMaterialGroup(
+  baseGeo: THREE.BufferGeometry,
+  plates: THREE.BufferGeometry[],
+  targetMaterialIndex: number
+): THREE.BufferGeometry {
+  const basePos = baseGeo.getAttribute('position');
+  const baseNrm = baseGeo.getAttribute('normal');
+  const baseUv = baseGeo.getAttribute('uv');
+  const baseIdx = baseGeo.getIndex();
+  if (!basePos || !baseNrm || !baseUv || !baseIdx) {
+    for (let i = 0; i < plates.length; i++) plates[i].dispose();
+    return baseGeo;
+  }
+
+  let extraVerts = 0;
+  for (let i = 0; i < plates.length; i++) {
+    extraVerts += plates[i].getAttribute('position').count;
+  }
+  const totalVerts = basePos.count + extraVerts;
+  const posArr = new Float32Array(totalVerts * 3);
+  const nrmArr = new Float32Array(totalVerts * 3);
+  const uvArr = new Float32Array(totalVerts * 2);
+
+  posArr.set(basePos.array as Float32Array, 0);
+  nrmArr.set(baseNrm.array as Float32Array, 0);
+  uvArr.set(baseUv.array as Float32Array, 0);
+
+  const extraIndices: number[] = [];
+  let vertCursor = basePos.count;
+  for (let i = 0; i < plates.length; i++) {
+    const p = plates[i];
+    const pPos = p.getAttribute('position');
+    const pNrm = p.getAttribute('normal');
+    const pUv = p.getAttribute('uv');
+    posArr.set(pPos.array as Float32Array, vertCursor * 3);
+    nrmArr.set(pNrm.array as Float32Array, vertCursor * 3);
+    uvArr.set(pUv.array as Float32Array, vertCursor * 2);
+    for (let k = 0; k < pPos.count; k++) {
+      extraIndices.push(vertCursor + k);
+    }
+    vertCursor += pPos.count;
+    p.dispose();
+  }
+
+  const mergedIndices: number[] = [];
+  const merged = new THREE.BufferGeometry();
+  const baseIdxArr = baseIdx.array;
+  let appendedToExistingGroup = false;
+
+  for (let g = 0; g < baseGeo.groups.length; g++) {
+    const grp = baseGeo.groups[g];
+    const groupStart = mergedIndices.length;
+    const end = grp.start + grp.count;
+    for (let k = grp.start; k < end; k++) {
+      mergedIndices.push(baseIdxArr[k]);
+    }
+    if (grp.materialIndex === targetMaterialIndex && !appendedToExistingGroup) {
+      for (let k = 0; k < extraIndices.length; k++) {
+        mergedIndices.push(extraIndices[k]);
+      }
+      appendedToExistingGroup = true;
+    }
+    merged.addGroup(groupStart, mergedIndices.length - groupStart, grp.materialIndex);
+  }
+
+  if (!appendedToExistingGroup && extraIndices.length > 0) {
+    const groupStart = mergedIndices.length;
+    for (let k = 0; k < extraIndices.length; k++) {
+      mergedIndices.push(extraIndices[k]);
+    }
+    merged.addGroup(groupStart, extraIndices.length, targetMaterialIndex);
+  }
+
+  merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(nrmArr, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  merged.setIndex(mergedIndices);
+  baseGeo.dispose();
+  return merged;
 }
 
 /**
@@ -1302,7 +1453,7 @@ function buildFingerSegmentGeometry(
     uvs.push(ruv);
   }
 
-  return buildLoftedGeometry(
+  const fingerGeo = buildLoftedGeometry(
     rings,
     uvs,
     true,
@@ -1321,6 +1472,55 @@ function buildFingerSegmentGeometry(
           return Math.sin(phi) < -0.58 && ri >= 1 && ri <= 2 ? 1 : 0;
         }
   );
+
+  if (isDistalTip) {
+    return fingerGeo;
+  }
+
+  // Insomniac Advanced-Suit 2.0 beveled dark-carbon inter-knuckle flex-plates on proximal phalanges
+  // (merged directly into Group 1 = carbonGrip -> ZERO extra draw calls!)
+  const wBack = baseRadius * 0.64;
+  const wMid = baseRadius * 0.78;
+  const wFront = baseRadius * 0.56;
+  const mcpFlexOutline: Array<[number, number]> = [
+    [-wBack, baseRadius * 0.20],
+    [wBack, baseRadius * 0.20],
+    [wMid, -length * 0.14],
+    [wFront, -length * 0.38],
+    [-wFront, -length * 0.38],
+    [-wMid, -length * 0.14],
+  ];
+  const mcpFlexPlate = buildBeveledPlateGeometry(
+    mcpFlexOutline,
+    baseRadius * 0.90,
+    baseRadius * 0.25,
+    0.74,
+    0.54 / Math.max(baseRadius, 1e-4),
+    1,
+    0.045
+  );
+
+  const wPipBack = tipRadius * 0.56;
+  const wPipMid = tipRadius * 0.72;
+  const wPipFront = tipRadius * 0.52;
+  const pipFlexOutline: Array<[number, number]> = [
+    [-wPipBack, -length * 0.68],
+    [wPipBack, -length * 0.68],
+    [wPipMid, -length * 0.84],
+    [wPipFront, -length * 0.98],
+    [-wPipFront, -length * 0.98],
+    [-wPipMid, -length * 0.84],
+  ];
+  const pipFlexPlate = buildBeveledPlateGeometry(
+    pipFlexOutline,
+    tipRadius * 0.86,
+    tipRadius * 0.22,
+    0.72,
+    0.56 / Math.max(tipRadius, 1e-4),
+    1
+  );
+
+  return mergePlatesIntoMaterialGroup(fingerGeo, [mcpFlexPlate, pipFlexPlate], 1);
 }
 
 /**
@@ -1635,6 +1835,7 @@ function buildSculptedHeroHandRig(
   recoilGroup.add(palmMesh);
 
   // Dark Woven-Carbon Recessed Socket Trim under Dorsal Knuckle Armor Plate
+  // + Twin Beveled Dorsal Metacarpal Suit-Seam Strips (merged cleanly -> 0 extra draw calls!)
   const knuckleTrimOutline: Array<[number, number]> = [
     [-0.030, -0.010],
     [0.030, -0.010],
@@ -1643,7 +1844,49 @@ function buildSculptedHeroHandRig(
     [-0.026, -0.051],
     [-0.036, -0.036],
   ];
-  const knuckleTrimGeo = buildBeveledPlateGeometry(knuckleTrimOutline, 0.0162, 0.0022, 0.84, 2.9, 1);
+  const knuckleTrimBaseGeo = buildBeveledPlateGeometry(
+    knuckleTrimOutline,
+    0.0162,
+    0.0022,
+    0.84,
+    2.9,
+    1
+  );
+  const seamRailLeftOutline: Array<[number, number]> = [
+    [-0.019, 0.026],
+    [-0.011, 0.026],
+    [-0.014, -0.012],
+    [-0.024, -0.012],
+  ];
+  const seamRailRightOutline: Array<[number, number]> = [
+    [0.011, 0.026],
+    [0.019, 0.026],
+    [0.024, -0.012],
+    [0.014, -0.012],
+  ];
+  const seamRailLeftGeo = buildBeveledPlateGeometry(
+    seamRailLeftOutline,
+    0.0174,
+    0.0022,
+    0.72,
+    3.0,
+    1,
+    0.105
+  );
+  const seamRailRightGeo = buildBeveledPlateGeometry(
+    seamRailRightOutline,
+    0.0174,
+    0.0022,
+    0.72,
+    3.0,
+    1,
+    0.105
+  );
+  const knuckleTrimGeo = mergeNonIndexedGeometries([
+    knuckleTrimBaseGeo,
+    seamRailLeftGeo,
+    seamRailRightGeo,
+  ]);
   geometries.push(knuckleTrimGeo);
   const knuckleTrimMesh = new THREE.Mesh(knuckleTrimGeo, sharedMats.carbonGrip);
   recoilGroup.add(knuckleTrimMesh);
@@ -2294,6 +2537,7 @@ export class WebXRSystem {
       hasPrevLocalPos: false,
       prevLocalPos: new THREE.Vector3(),
       thwipBlend: 0,
+      fistBlend: 0,
       recoilOffset: 0,
       recoilVel: 0,
       lockFlash: 0,
@@ -2332,6 +2576,8 @@ export class WebXRSystem {
       st.lockedBuildingId = -1;
       st.combatTargetActive = false;
       st.lockFlash = 0;
+      st.thwipBlend = 0;
+      st.fistBlend = 0;
       st.handVelocity.set(0, 0, 0);
       this.clearXRHandPinchLatch(index);
       const handRig = st.side === 'left' ? this.leftHandRig : this.rightHandRig;
@@ -2593,6 +2839,8 @@ export class WebXRSystem {
     this.leftState.prevGripHeld = false;
     this.leftState.combatTargetActive = false;
     this.leftState.hasPrevLocalPos = false;
+    this.leftState.thwipBlend = 0;
+    this.leftState.fistBlend = 0;
 
     this.rightState.connected = false;
     this.rightState.inputSource = null;
@@ -2606,6 +2854,8 @@ export class WebXRSystem {
     this.rightState.prevGripHeld = false;
     this.rightState.combatTargetActive = false;
     this.rightState.hasPrevLocalPos = false;
+    this.rightState.thwipBlend = 0;
+    this.rightState.fistBlend = 0;
 
     this.prevVrJumpHeld = false;
     this.prevVrSecondaryHeld = false;
@@ -2732,6 +2982,10 @@ export class WebXRSystem {
       this.rightState.hasPrevLocalPos = false;
       this.leftState.combatTargetActive = false;
       this.rightState.combatTargetActive = false;
+      this.leftState.thwipBlend = 0;
+      this.leftState.fistBlend = 0;
+      this.rightState.thwipBlend = 0;
+      this.rightState.fistBlend = 0;
       this.prevVrJumpHeld = false;
       this.prevVrSecondaryHeld = false;
       this.prevVrLeftSecondaryHeld = false;
@@ -3438,7 +3692,8 @@ export class WebXRSystem {
     }
 
     this.updateAimLockAndVisuals(dt, state, handRig, aimRig, world, anchorFinder);
-    this.animateHandRig(dt, state, handRig);
+    const extVel = state.side === 'left' ? input.vrLeftHandVelocity : input.vrRightHandVelocity;
+    this.animateHandRig(dt, state, handRig, extVel);
   }
 
   // -------------------------------------------------------------------------
@@ -3722,10 +3977,15 @@ export class WebXRSystem {
   }
 
   // -------------------------------------------------------------------------
-  // Procedural Finger THWIP Pose & Wrist Recoil Spring Animation
+  // Procedural Finger THWIP, Combat Fist & Organic Idle Pose + Wrist Recoil
   // -------------------------------------------------------------------------
 
-  private animateHandRig(dt: number, state: HandRuntimeState, rig: HeroHandVisualRig): void {
+  private animateHandRig(
+    dt: number,
+    state: HandRuntimeState,
+    rig: HeroHandVisualRig,
+    externalVel: THREE.Vector3 | null = null
+  ): void {
     // 1. Trigger crisp mechanical web-shooter kickback on press
     if (state.swingHeld && !state.prevSwingHeld) {
       state.recoilVel += 0.38;
@@ -3743,44 +4003,120 @@ export class WebXRSystem {
     rig.recoilGroup.position.set(vib, state.recoilOffset * 0.22, state.recoilOffset);
     rig.recoilGroup.rotation.x = state.recoilOffset * 3.8;
 
-    // 2. Smooth blend into iconic Spider-Man THWIP finger gesture:
-    // Middle + Ring fingers snap down onto the palm web-shooter trigger switch;
-    // Index + Pinky + Thumb extend cleanly forward!
-    const targetThwip = state.swingHeld
+    // 2. Dynamic Combat Fist + Iconic Spider-Man THWIP + Relaxed Anatomical Idle:
+    //    - Active web-shooting / trigger pull ALWAYS owns the hand with the iconic two-finger THWIP.
+    //    - Physical VR punches (> 1.65 m/s) or grip clenches (without shooting) snap cleanly into a
+    //      tight anatomical hero combat fist instead of punching with splayed thwip fingers!
+    const isActivelyThwipping = state.swingHeld || state.triggerHeld;
+    const punchSpeedSq = Math.max(
+      state.handVelocity.lengthSq(),
+      externalVel ? externalVel.lengthSq() : 0
+    );
+    const isPunchOrGripFist =
+      !isActivelyThwipping &&
+      (punchSpeedSq > 1.65 * 1.65 || state.gripHeld);
+
+    const targetThwip = isActivelyThwipping
       ? 1.0
-      : state.combatTargetActive
-        ? 0.42
-        : state.locked
-          ? 0.24
-          : 0.0;
+      : isPunchOrGripFist
+        ? 0.0
+        : state.combatTargetActive
+          ? 0.42
+          : state.locked
+            ? 0.24
+            : 0.0;
     const thwipRate = targetThwip > state.thwipBlend ? 24.0 : 12.0;
     state.thwipBlend += (targetThwip - state.thwipBlend) * (1.0 - Math.exp(-dt * thwipRate));
-    const t = state.thwipBlend;
+
+    const targetFist = targetThwip > 0.1 ? 0.0 : isPunchOrGripFist ? 1.0 : 0.0;
+    const fistRate = targetFist > state.fistBlend ? 26.0 : 10.0;
+    state.fistBlend += (targetFist - state.fistBlend) * (1.0 - Math.exp(-dt * fistRate));
+
+    // Convex blend weights across Relaxed Idle (wi), THWIP (wt), and Combat Fist (wk)
+    const rawT = state.thwipBlend;
+    const rawK = state.fistBlend;
+    const sumTK = rawT + rawK;
+    let wt: number;
+    let wk: number;
+    let wi: number;
+    if (sumTK > 1.0) {
+      const invSum = 1.0 / sumTK;
+      wt = rawT * invSum;
+      wk = rawK * invSum;
+      wi = 0.0;
+    } else {
+      wt = rawT;
+      wk = rawK;
+      wi = 1.0 - sumTK;
+    }
 
     const f = rig.fingers;
     const isLeft = rig.side === 'left';
     const medialSign = isLeft ? 1 : -1;
 
-    // Middle & Ring curl firmly inward into the palmar web-trigger button
-    f.middle.proximal.rotation.x = f.middle.baseProxPitch - 1.38 * t;
-    f.middle.distal.rotation.x = f.middle.baseDistPitch - 1.28 * t;
+    // Organic anatomical micro-breathing cascade across relaxed fingers (staggered L/R & index -> pinky)
+    const breathPhase = this.elapsedTime * 1.9 + (isLeft ? 0.0 : 1.15);
+    const bIdx = Math.sin(breathPhase);
+    const bMid = Math.sin(breathPhase + 0.35);
+    const bRng = Math.sin(breathPhase + 0.70);
+    const bPnk = Math.sin(breathPhase + 1.05);
+    const bThm = Math.sin(breathPhase - 0.30);
 
-    f.ring.proximal.rotation.x = f.ring.baseProxPitch - 1.42 * t;
-    f.ring.distal.rotation.x = f.ring.baseDistPitch - 1.30 * t;
+    // Index: relaxed slight curve -> crisp forward THWIP extension -> tight combat fist curl
+    const idxIdleProxX = f.index.baseProxPitch - 0.08 + bIdx * 0.028;
+    const idxIdleDistX = f.index.baseDistPitch - 0.10 + bIdx * 0.038;
+    f.index.proximal.rotation.x =
+      wi * idxIdleProxX + wt * (f.index.baseProxPitch + 0.18) + wk * -1.52;
+    f.index.proximal.rotation.y =
+      wi * f.index.baseProxYaw +
+      wt * (f.index.baseProxYaw - 0.10 * medialSign) +
+      wk * (0.02 * medialSign);
+    f.index.distal.rotation.x =
+      wi * idxIdleDistX + wt * (f.index.baseDistPitch + 0.14) + wk * -1.78;
 
-    // Index & Pinky extend crisply upward/outward in classic hero silhouette
-    f.index.proximal.rotation.x = f.index.baseProxPitch + 0.18 * t;
-    f.index.proximal.rotation.y = f.index.baseProxYaw - 0.10 * medialSign * t;
-    f.index.distal.rotation.x = f.index.baseDistPitch + 0.14 * t;
+    // Middle: relaxed anatomical curve -> firm THWIP palm-trigger snap -> tight combat fist curl
+    const midIdleProxX = f.middle.baseProxPitch - 0.14 + bMid * 0.032;
+    const midIdleDistX = f.middle.baseDistPitch - 0.16 + bMid * 0.042;
+    f.middle.proximal.rotation.x =
+      wi * midIdleProxX + wt * (f.middle.baseProxPitch - 1.38) + wk * -1.56;
+    f.middle.proximal.rotation.y = (wi + wt) * f.middle.baseProxYaw;
+    f.middle.distal.rotation.x =
+      wi * midIdleDistX + wt * (f.middle.baseDistPitch - 1.28) + wk * -1.80;
 
-    f.pinky.proximal.rotation.x = f.pinky.baseProxPitch + 0.20 * t;
-    f.pinky.proximal.rotation.y = f.pinky.baseProxYaw + 0.12 * medialSign * t;
-    f.pinky.distal.rotation.x = f.pinky.baseDistPitch + 0.14 * t;
+    // Ring: deeper natural cascade -> firm THWIP palm-trigger snap -> tight combat fist curl
+    const rngIdleProxX = f.ring.baseProxPitch - 0.22 + bRng * 0.034;
+    const rngIdleDistX = f.ring.baseDistPitch - 0.24 + bRng * 0.044;
+    f.ring.proximal.rotation.x =
+      wi * rngIdleProxX + wt * (f.ring.baseProxPitch - 1.42) + wk * -1.58;
+    f.ring.proximal.rotation.y =
+      (wi + wt) * f.ring.baseProxYaw + wk * (-0.015 * medialSign);
+    f.ring.distal.rotation.x =
+      wi * rngIdleDistX + wt * (f.ring.baseDistPitch - 1.30) + wk * -1.82;
 
-    // Thumb flares slightly outward for dynamic balance
-    f.thumb.proximal.rotation.x = f.thumb.baseProxPitch + 0.10 * t;
-    f.thumb.proximal.rotation.y = f.thumb.baseProxYaw - 0.14 * medialSign * t;
-    f.thumb.distal.rotation.x = f.thumb.baseDistPitch + 0.10 * t;
+    // Pinky: deepest organic resting cascade -> crisp outward THWIP flare -> tucked combat fist curl
+    const pnkIdleProxX = f.pinky.baseProxPitch - 0.34 + bPnk * 0.036;
+    const pnkIdleDistX = f.pinky.baseDistPitch - 0.36 + bPnk * 0.046;
+    f.pinky.proximal.rotation.x =
+      wi * pnkIdleProxX + wt * (f.pinky.baseProxPitch + 0.20) + wk * -1.54;
+    f.pinky.proximal.rotation.y =
+      wi * f.pinky.baseProxYaw +
+      wt * (f.pinky.baseProxYaw + 0.12 * medialSign) +
+      wk * (-0.03 * medialSign);
+    f.pinky.distal.rotation.x =
+      wi * pnkIdleDistX + wt * (f.pinky.baseDistPitch + 0.14) + wk * -1.76;
+
+    // Thumb: relaxed poise -> outward THWIP balance -> boxer-lock wrap across curled index/middle knuckles
+    const thmIdleProxX = f.thumb.baseProxPitch - 0.04 + bThm * 0.020;
+    const thmIdleDistX = f.thumb.baseDistPitch - 0.06 + bThm * 0.025;
+    f.thumb.proximal.rotation.x =
+      wi * thmIdleProxX + wt * (f.thumb.baseProxPitch + 0.10) + wk * -0.52;
+    f.thumb.proximal.rotation.y =
+      wi * (f.thumb.baseProxYaw + 0.06 * medialSign) +
+      wt * (f.thumb.baseProxYaw - 0.14 * medialSign) +
+      wk * (0.16 * medialSign);
+    f.thumb.proximal.rotation.z = wk * (-1.08 * medialSign);
+    f.thumb.distal.rotation.x =
+      wi * thmIdleDistX + wt * (f.thumb.baseDistPitch + 0.10) + wk * -0.95;
   }
 
   // -------------------------------------------------------------------------

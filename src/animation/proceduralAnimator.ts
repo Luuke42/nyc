@@ -958,7 +958,7 @@ export class ProceduralHeroAnimator {
         for (const mat of mats) {
           if (!mat || disposedMats.has(mat)) continue;
           disposedMats.add(mat);
-          const std = mat as THREE.MeshStandardMaterial;
+          const std = mat as THREE.MeshPhysicalMaterial;
           const maps: Array<THREE.Texture | null | undefined> = [
             std.map,
             std.normalMap,
@@ -970,6 +970,11 @@ export class ProceduralHeroAnimator {
             std.alphaMap,
             std.lightMap,
             std.displacementMap,
+            std.clearcoatMap,
+            std.clearcoatNormalMap,
+            std.clearcoatRoughnessMap,
+            std.sheenColorMap,
+            std.sheenRoughnessMap,
           ];
           for (const tex of maps) {
             if (tex && !disposedTex.has(tex)) {
@@ -987,7 +992,135 @@ export class ProceduralHeroAnimator {
   // GLB SKELETON BINDING (AUTOMATIC ANATOMICAL LEFT/RIGHT DETECTION)
   // ===========================================================================
 
+  private upgradeHeroMaterial(std: THREE.MeshStandardMaterial): THREE.MeshPhysicalMaterial {
+    const phys = new THREE.MeshPhysicalMaterial({
+      name: std.name,
+      color: std.color.clone(),
+      map: std.map,
+      normalMap: std.normalMap,
+      normalMapType: std.normalMapType,
+      normalScale: std.normalScale.clone(),
+      roughness: std.roughness,
+      roughnessMap: std.roughnessMap,
+      metalness: std.metalness,
+      metalnessMap: std.metalnessMap,
+      emissive: std.emissive.clone(),
+      emissiveMap: std.emissiveMap,
+      emissiveIntensity: std.emissiveIntensity,
+      aoMap: std.aoMap,
+      aoMapIntensity: std.aoMapIntensity,
+      bumpMap: std.bumpMap,
+      bumpScale: std.bumpScale,
+      alphaMap: std.alphaMap,
+      lightMap: std.lightMap,
+      lightMapIntensity: std.lightMapIntensity,
+      displacementMap: std.displacementMap,
+      displacementScale: std.displacementScale,
+      displacementBias: std.displacementBias,
+      vertexColors: std.vertexColors,
+      side: std.side,
+      transparent: std.transparent,
+      opacity: std.opacity,
+      alphaTest: std.alphaTest,
+      depthWrite: std.depthWrite,
+      depthTest: std.depthTest,
+      flatShading: std.flatShading,
+      envMapIntensity: Math.max(std.envMapIntensity || 1.0, 1.15),
+    });
+    phys.userData = { ...std.userData };
+
+    // Apply crisp anisotropic filtering (8x) to all hero PBR textures to prevent grazing-angle blur
+    const heroTextures: Array<THREE.Texture | null | undefined> = [
+      phys.map,
+      phys.normalMap,
+      phys.roughnessMap,
+      phys.metalnessMap,
+      phys.emissiveMap,
+      phys.aoMap,
+    ];
+    for (const tex of heroTextures) {
+      if (tex) {
+        tex.anisotropy = Math.max(tex.anisotropy || 1, 8);
+        tex.needsUpdate = true;
+      }
+    }
+
+    // Per-material PS5 Insomniac Marvel's Spider-Man 2 Advanced Suit 2.0 surface tuning.
+    // Note: when glTF roughnessMap/metalnessMap are present, they already encode the exact
+    // calibrated PBR target values in G/B channels, so scalar factors remain 1.0 to avoid
+    // double-multiplying (and fall back to target scalars if maps are absent).
+    switch (std.name) {
+      case 'hero_red_web':
+        phys.sheen = 0.58;
+        phys.sheenRoughness = 0.42;
+        phys.sheenColor = new THREE.Color(0xff5260);
+        phys.clearcoat = 0.14;
+        phys.clearcoatRoughness = 0.48;
+        phys.normalScale.set(1.35, 1.35);
+        phys.envMapIntensity = 1.25;
+        break;
+      case 'hero_navy_tech':
+        phys.sheen = 0.44;
+        phys.sheenRoughness = 0.50;
+        phys.sheenColor = new THREE.Color(0x3a64c2);
+        phys.clearcoat = 0.10;
+        phys.clearcoatRoughness = 0.55;
+        phys.normalScale.set(1.25, 1.25);
+        phys.envMapIntensity = 1.22;
+        break;
+      case 'hero_white_emblem':
+        phys.clearcoat = 0.85;
+        phys.clearcoatRoughness = 0.15;
+        phys.roughness = std.roughnessMap ? 1.0 : 0.28;
+        phys.metalness = std.metalnessMap ? 1.0 : 0.08;
+        phys.envMapIntensity = 1.35;
+        break;
+      case 'hero_carbon_trim':
+        phys.clearcoat = 0.62;
+        phys.clearcoatRoughness = 0.22;
+        phys.roughness = std.roughnessMap ? 1.0 : 0.34;
+        phys.metalness = std.metalnessMap ? 1.0 : 0.28;
+        phys.envMapIntensity = 1.30;
+        break;
+      case 'hero_gunmetal':
+        phys.metalness = std.metalnessMap ? 1.0 : 0.90;
+        phys.roughness = std.roughnessMap ? 1.0 : 0.24;
+        phys.clearcoat = 0.35;
+        phys.envMapIntensity = 1.45;
+        break;
+      case 'hero_eye_glow':
+        phys.clearcoat = 1.0;
+        phys.clearcoatRoughness = 0.05;
+        phys.emissiveIntensity = 2.35;
+        phys.envMapIntensity = 1.5;
+        break;
+      case 'hero_shooter_led':
+        phys.emissiveIntensity = 3.2;
+        break;
+      default:
+        break;
+    }
+
+    phys.needsUpdate = true;
+    return phys;
+  }
+
   private bindGltfRig(gltfScene: THREE.Object3D): HeroRig | null {
+    // Upgrade each MeshStandardMaterial to tuned PS5 MeshPhysicalMaterial (preserving shared instances & textures)
+    const replacedMaterials = new Map<THREE.MeshStandardMaterial, THREE.MeshPhysicalMaterial>();
+    const convertMaterial = (m: THREE.Material): THREE.Material => {
+      if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial && !(m as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+        const std = m as THREE.MeshStandardMaterial;
+        let phys = replacedMaterials.get(std);
+        if (!phys) {
+          phys = this.upgradeHeroMaterial(std);
+          replacedMaterials.set(std, phys);
+        }
+        return phys;
+      }
+      return m;
+    };
+
     // Configure film-reference shading & prevent frustum culling pops on skinned mesh
     gltfScene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -996,18 +1129,18 @@ export class ProceduralHeroAnimator {
         mesh.receiveShadow = true;
         mesh.frustumCulled = false;
 
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) {
-          if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-            const std = m as THREE.MeshStandardMaterial;
-            std.envMapIntensity = Math.max(std.envMapIntensity || 1.0, 1.15);
-            if (std.name === 'hero_eye_glow') {
-              std.emissiveIntensity = Math.max(std.emissiveIntensity, 2.2);
-            }
-          }
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(convertMaterial);
+        } else if (mesh.material) {
+          mesh.material = convertMaterial(mesh.material);
         }
       }
     });
+
+    // Cleanly dispose temporary replaced MeshStandardMaterials without touching copied shared textures
+    for (const oldStd of replacedMaterials.keys()) {
+      oldStd.dispose();
+    }
 
     // Attach under modelPivot (rotated PI around Y so GLB +Z face -> -Z forward)
     this.modelPivot.add(gltfScene);
