@@ -1,6 +1,6 @@
 {
   "name": "super-hero-new-york",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "private": true,
   "description": "Super Hero New York — Photorealistic 1:1 Manhattan Web-Swinging in 3rd Person, 1st Person, and WebXR VR with Procedural Physics-Based Animation.",
   "type": "module",

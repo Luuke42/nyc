@@ -23,6 +23,9 @@ export interface PhysicsEvents {
   onWebZip?: (dir: THREE.Vector3) => void;
   onPointLaunch?: (target: THREE.Vector3) => void;
   onFootstep?: (pos: THREE.Vector3, isWall: boolean) => void;
+  onWallAttach?: (pos: THREE.Vector3, normal: THREE.Vector3, speed: number) => void;
+  onWallVault?: (pos: THREE.Vector3, normal: THREE.Vector3) => void;
+  onWallKick?: (pos: THREE.Vector3, normal: THREE.Vector3) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -46,7 +49,7 @@ const SWING_SLINGSHOT_MAX_SPEED = 74.0;
 // Character capsule dimensions (position = feet world coordinates)
 const HERO_RADIUS = 0.38;
 const HERO_HEIGHT = 1.82;
-const HERO_WALL_STANDOFF = HERO_RADIUS + 0.04;
+const HERO_WALL_STANDOFF = HERO_RADIUS + 0.22;
 
 // Web line dynamics
 const WEB_SHOOT_DURATION = 0.075; // 0 -> 1 whip-out in 75ms
@@ -73,8 +76,12 @@ const POINT_LAUNCH_ARRIVE_DIST = 1.25;
 const POINT_LAUNCH_TIMEOUT = 2.65;
 
 // Wall-run & parkour
-const WALL_RUN_VERT_SPEED = 18.0;
-const WALL_RUN_HORIZ_SPEED = 16.5;
+const WALL_RUN_VERT_SPEED = 20.0;
+const WALL_RUN_HORIZ_SPEED = 18.5;
+const WALL_RUN_CARRY_MIN = 17.5;
+const WALL_RUN_CARRY_SWING_MAX = 25.0;
+const WALL_RUN_CARRY_MAX = 26.5;
+const WALL_CORNER_WRAP_DURATION = 0.22;
 const WALL_CRAWL_SPEED = 6.2;
 const WALL_PROBE_EXTRA = 0.72;
 const WALL_REATTACH_COOLDOWN = 0.22;
@@ -305,6 +312,8 @@ function createInitialHeroState(): HeroPhysicsState {
     wallNormal: new THREE.Vector3(0, 0, 1),
     wallTangent: new THREE.Vector3(1, 0, 0),
     wallRunVertical: false,
+    wallRunLean: 0,
+    wallRunCornerWrapping: false,
     speed: 0,
     altitudeAGL: 20,
     diveEnergy: 0,
@@ -393,10 +402,19 @@ export class HeroTraversalController {
   // Wall-run / wall-crawl tracking
   private wallBuildingTopY = 0;
   private wallReattachCooldown = 0;
+  private wallRunCarrySpeed = 0;
+  private wallCornerWrapTimer = 0;
   private wallContactNx = 0;
   private wallContactNz = 1;
   private wallContactTopY = 0;
   private wallContactDist = Infinity;
+  private wallContactClosestX = 0;
+  private wallContactClosestZ = 0;
+  private cornerWrapNx = 0;
+  private cornerWrapNz = 1;
+  private cornerWrapCx = 0;
+  private cornerWrapCz = 0;
+  private cornerWrapTopY = 0;
 
   // Ground / perch tracking
   private groundBuildingMinSpan = Infinity;
@@ -491,6 +509,8 @@ export class HeroTraversalController {
     s.wallNormal.set(0, 0, 1);
     s.wallTangent.set(1, 0, 0);
     s.wallRunVertical = false;
+    s.wallRunLean = 0;
+    s.wallRunCornerWrapping = false;
     s.pointTarget.valid = false;
     s.pointTarget.distance = 0;
 
@@ -513,6 +533,11 @@ export class HeroTraversalController {
     this.pointLaunchJumpBuffered = false;
     this.perchAnchorActive = false;
     this.wallReattachCooldown = 0;
+    this.wallRunCarrySpeed = 0;
+    this.wallCornerWrapTimer = 0;
+    this.wallContactDist = Infinity;
+    this.wallContactClosestX = 0;
+    this.wallContactClosestZ = 0;
     this.strideAccum = 0;
     this.coyoteTimer = 0;
     this.vrLeftTrackValid = false;
@@ -971,15 +996,13 @@ export class HeroTraversalController {
       return;
     }
 
-    // Fire alternating web on press (or buffered auto-catch while holding off a rooftop)
+    // Fire alternating web on press (or buffered auto-catch while holding off a rooftop or out of wall-run)
     const shouldTryPrimary =
       swingPressed ||
       (this.swingInputWantsAttach &&
         input.swingHeld &&
         !anyActive &&
         !s.grounded &&
-        s.state !== 'wall-running' &&
-        s.state !== 'wall-crawling' &&
         this.swingRetryTimer <= 0);
 
     if (shouldTryPrimary && !anyActive) {
@@ -1003,6 +1026,13 @@ export class HeroTraversalController {
 
   private tryFireWeb(side: HandSide, input: InputSnapshot, isVrMode: boolean): boolean {
     const s = this.state;
+    const wasOnWall = s.state === 'wall-running' || s.state === 'wall-crawling';
+
+    // When swinging off a building facade, offset search origin slightly away from the wall
+    // so raycasts clear the facade the hero's feet are pressed against (zero alloc).
+    const searchOrigin = wasOnWall
+      ? this._vecB.copy(s.position).addScaledVector(s.wallNormal, 0.85)
+      : s.position;
 
     // If grounded on a street or low roof, avoid snagging unless we have jump/hop headroom or high anchor
     let cand: WebAnchorCandidate;
@@ -1016,7 +1046,7 @@ export class HeroTraversalController {
         cand = this.anchorFinder.findVrAimAnchor(aimOrigin, aimDir, this.world);
       } else {
         cand = this.anchorFinder.findSwingAnchor(
-          s.position,
+          searchOrigin,
           s.velocity,
           this._camFwd3D,
           side,
@@ -1025,7 +1055,7 @@ export class HeroTraversalController {
       }
     } else {
       cand = this.anchorFinder.findSwingAnchor(
-        s.position,
+        searchOrigin,
         s.velocity,
         this._camFwd3D,
         side,
@@ -1037,7 +1067,7 @@ export class HeroTraversalController {
       if (!cand.found) {
         const altSide: HandSide = side === 'right' ? 'left' : 'right';
         const altCand = this.anchorFinder.findSwingAnchor(
-          s.position,
+          searchOrigin,
           s.velocity,
           this._camFwd3D,
           altSide,
@@ -1048,14 +1078,60 @@ export class HeroTraversalController {
           resolvedSide = altSide;
         }
       }
+
+      // If wall-running while looking into the wall, bias search outward into the street canyon
+      // so pressing Swing ALWAYS flows instantaneously out of a wall-run into a web-swing!
+      if (!cand.found && wasOnWall) {
+        const outwardAim = this._vecC.copy(this._camFwd3D).addScaledVector(s.wallNormal, 0.72);
+        const oLen = outwardAim.length();
+        if (oLen > 1e-4) {
+          outwardAim.multiplyScalar(1 / oLen);
+        } else {
+          outwardAim.copy(s.wallNormal);
+        }
+        const wallCand = this.anchorFinder.findSwingAnchor(
+          searchOrigin,
+          s.velocity,
+          outwardAim,
+          side,
+          this.world
+        );
+        if (wallCand.found) {
+          cand = wallCand;
+          resolvedSide = side;
+        } else {
+          const altSide: HandSide = side === 'right' ? 'left' : 'right';
+          const wallAltCand = this.anchorFinder.findSwingAnchor(
+            searchOrigin,
+            s.velocity,
+            outwardAim,
+            altSide,
+            this.world
+          );
+          if (wallAltCand.found) {
+            cand = wallAltCand;
+            resolvedSide = altSide;
+          }
+        }
+      }
     }
 
     if (!cand.found) {
       return false;
     }
 
-    // If firing from grounded/perching, give an athletic launch hop off the pavement/rooftop!
-    if (s.grounded || s.state === 'perching' || s.state === 'landing-roll') {
+    // If firing from wall-running / wall-crawling, push cleanly off the facade into the swing!
+    if (wasOnWall) {
+      s.position.x += s.wallNormal.x * 0.22;
+      s.position.z += s.wallNormal.z * 0.22;
+      s.velocity.x += s.wallNormal.x * 7.5;
+      s.velocity.y += 4.5;
+      s.velocity.z += s.wallNormal.z * 7.5;
+      this.wallReattachCooldown = Math.max(this.wallReattachCooldown, 0.28);
+      this.wallCornerWrapTimer = 0;
+      s.wallRunCornerWrapping = false;
+    } else if (s.grounded || s.state === 'perching' || s.state === 'landing-roll') {
+      // If firing from grounded/perching, give an athletic launch hop off the pavement/rooftop!
       // Only detach from ground if anchor is meaningfully above hero
       if (cand.point.y < s.position.y + 4.0) {
         return false;
@@ -2062,20 +2138,35 @@ export class HeroTraversalController {
   }
 
   // -------------------------------------------------------------------------
-  // Pillar 5 Physics: Wall-Run (Vertical & Horizontal), Crawl & Ledge Vault
+  // Pillar 5 Physics: Insomniac Wall-Run (360° Vertical/Horizontal, Corner-Wrap, Vault & Kick)
   // -------------------------------------------------------------------------
 
-  private attachToWall(nx: number, nz: number, topY: number): void {
+  private attachToWall(
+    nx: number,
+    nz: number,
+    topY: number,
+    entrySpeed: number,
+    preVx: number,
+    preVy: number,
+    preVz: number,
+    fromSwing: boolean
+  ): void {
     const s = this.state;
     const wasGrounded =
       s.grounded || s.state === 'grounded' || s.state === 'landing-roll' || s.state === 'perching';
     this.releaseAllWebsSilent();
+    // Clear stale swing hold intent so swinging into a wall never immediately re-fires a web;
+    // pressing Swing fresh while wall-running still swings out instantaneously!
+    this.swingInputWantsAttach = false;
+    this.swingLeftInputWantsAttach = false;
     this.perchAnchorActive = false;
     s.grounded = false;
     s.chargeJump = 0;
     s.zipCharges = MAX_ZIP_CHARGES;
     s.diveEnergy = 0;
     s.airSpinRate.set(0, 0, 0);
+    this.wallCornerWrapTimer = 0;
+    s.wallRunCornerWrapping = false;
 
     // Lift cleanly off street/ground when attaching from grounded state so Pass 4's ground snap
     // on the same substep does not immediately cancel 'wall-running' and spam onLand!
@@ -2084,32 +2175,69 @@ export class HeroTraversalController {
       s.position.y = Math.max(s.position.y, groundY + 0.35);
     }
 
-    s.wallNormal.set(nx, 0, nz).normalize();
+    const nLen = Math.hypot(nx, nz);
+    if (nLen > 1e-5) {
+      s.wallNormal.set(nx / nLen, 0, nz / nLen);
+    } else {
+      s.wallNormal.set(0, 0, 1);
+    }
     this.wallBuildingTopY = topY;
 
-    // Determine initial horizontal tangent along facade matching travel/look direction
-    const rightX = s.wallNormal.z;
-    const rightZ = -s.wallNormal.x;
-    const velAlong = s.velocity.x * rightX + s.velocity.z * rightZ;
-    const camAlong = this._flatCamFwd.x * rightX + this._flatCamFwd.z * rightZ;
-    const sideSign = Math.abs(velAlong) > 1.5 ? (velAlong >= 0 ? 1 : -1) : camAlong >= 0 ? 1 : -1;
-    s.wallTangent.set(rightX * sideSign, 0, rightZ * sideSign);
+    // High-speed momentum carryover from swings/dives/zips onto the facade plane
+    const carryCap = fromSwing ? WALL_RUN_CARRY_SWING_MAX : WALL_RUN_CARRY_MAX;
+    this.wallRunCarrySpeed = clamp(entrySpeed * 0.78, WALL_RUN_CARRY_MIN, carryCap);
 
-    const intoWall = -(this._wishDir.x * s.wallNormal.x + this._wishDir.z * s.wallNormal.z);
-    s.wallRunVertical = intoWall > 0.25 || Math.abs(velAlong) < 4.0;
+    // Wall-plane horizontal right basis: (-wallNormal) x (+Y) = (nz, 0, -nx)
+    const wallRightX = s.wallNormal.z;
+    const wallRightZ = -s.wallNormal.x;
+    const preVelAlong = preVx * wallRightX + preVz * wallRightZ;
+    const wishIntoWall = -(this._wishDir.x * s.wallNormal.x + this._wishDir.z * s.wallNormal.z);
+    const wishAlongWall = this._wishDir.x * wallRightX + this._wishDir.z * wallRightZ;
+    const camAlong = this._flatCamFwd.x * wallRightX + this._flatCamFwd.z * wallRightZ;
 
-    // Preserve momentum smoothly onto the wall plane
-    const vDotN = s.velocity.x * s.wallNormal.x + s.velocity.z * s.wallNormal.z;
-    if (vDotN < 0) {
-      s.velocity.x -= s.wallNormal.x * vDotN;
-      s.velocity.z -= s.wallNormal.z * vDotN;
-    }
+    const sideSign =
+      Math.abs(wishAlongWall) > 0.2
+        ? wishAlongWall >= 0
+          ? 1
+          : -1
+        : Math.abs(preVelAlong) > 1.5
+          ? preVelAlong >= 0
+            ? 1
+            : -1
+          : camAlong >= 0
+            ? 1
+            : -1;
+
+    // Smart initial mode: pressing forward into facade (or stepping up from ground) -> vertical sprint UP;
+    // skimming/moving along facade -> exhilarating horizontal wall-run!
+    const strongHorizEntry =
+      !wasGrounded &&
+      wishIntoWall <= 0.35 &&
+      (Math.abs(wishAlongWall) > 0.25 || Math.abs(preVelAlong) > 5.0);
+    s.wallRunVertical = wasGrounded
+      ? wishIntoWall > 0.25 || Math.abs(wishAlongWall) <= 0.45
+      : wishIntoWall > 0.30 || !strongHorizEntry;
+
     if (s.wallRunVertical) {
-      s.velocity.y = Math.max(s.velocity.y, 10.5);
+      const diagAlong = clamp(wishAlongWall * 10.5 + preVelAlong * 0.22, -11.5, 11.5);
+      const upSpeed = clamp(this.wallRunCarrySpeed, 18.0, carryCap);
+      s.velocity.set(wallRightX * diagAlong, upSpeed, wallRightZ * diagAlong);
+      s.wallTangent.set(wallRightX * diagAlong, upSpeed, wallRightZ * diagAlong);
+      if (s.wallTangent.lengthSq() > 1e-4) s.wallTangent.normalize();
+      else s.wallTangent.set(0, 1, 0);
+      s.wallRunLean = 0;
+    } else {
+      const horizSpeed = clamp(this.wallRunCarrySpeed, WALL_RUN_CARRY_MIN, carryCap);
+      // Preserve upward swing arc smoothly; immediately arrest downward dive sag!
+      const initVy = clamp(preVy > 0 ? preVy * 0.45 : Math.max(preVy * 0.1, -1.5), -2.5, 11.0);
+      s.velocity.set(wallRightX * sideSign * horizSpeed, initVy, wallRightZ * sideSign * horizSpeed);
+      s.wallTangent.set(wallRightX * sideSign, 0, wallRightZ * sideSign);
+      s.wallRunLean = -sideSign * 0.45;
     }
 
     this.strideAccum = 0;
     this.transitionState('wall-running');
+    this.events.onWallAttach?.(s.position, s.wallNormal, this.wallRunCarrySpeed);
   }
 
   private stepWallTraversal(
@@ -2122,49 +2250,138 @@ export class HeroTraversalController {
     const pos = s.position;
     const vel = s.velocity;
 
-    // 1. Wall Jump Kick-Off!
+    // 1. Explosive Spider-Man Wall Jump Kick-Off!
     if (jumpPressed) {
-      const kickNormal = 14.8;
-      const kickUp = 17.2;
-      const kickCarry = 8.5;
+      const kickNormal = 16.5;
+      const kickUp = 18.5;
+      const kickCarry = 9.5;
 
-      // Kick strongly off the wall normal + upward + camera/wish carry
       vel.x = s.wallNormal.x * kickNormal + this._flatCamFwd.x * kickCarry + vel.x * 0.28;
-      vel.y = kickUp + Math.max(0, vel.y * 0.2);
+      vel.y = kickUp + Math.max(0, vel.y * 0.22);
       vel.z = s.wallNormal.z * kickNormal + this._flatCamFwd.z * kickCarry + vel.z * 0.28;
 
-      pos.x += s.wallNormal.x * 0.16;
-      pos.z += s.wallNormal.z * 0.16;
+      pos.x += s.wallNormal.x * 0.18;
+      pos.z += s.wallNormal.z * 0.18;
+      s.zipCharges = MAX_ZIP_CHARGES;
       this.wallReattachCooldown = WALL_REATTACH_COOLDOWN;
-      s.airSpinRate.set(-3.4, s.wallNormal.x >= 0 ? 1.2 : -1.2, 0);
+      s.airSpinRate.set(-3.8, s.wallNormal.x >= 0 ? 1.4 : -1.4, 0);
+      this.events.onWallKick?.(pos, s.wallNormal);
       this.transitionState('airborne');
       return;
     }
 
-    // 2. Continuously verify & track real polygon wall facade right beside hero
-    const foundWall = this.probeNearestWall(pos.x, pos.y, pos.z, HERO_RADIUS + WALL_PROBE_EXTRA);
-    if (!foundWall) {
-      // Ran past the vertical corner edge of the skyscraper -> crisp airborne carry!
-      this.wallReattachCooldown = 0.16;
-      this.transitionState('airborne');
-      return;
-    }
-
-    // Smoothly align wallNormal for multi-facet curved/chamfered Manhattan towers
-    const dotOld = s.wallNormal.x * this.wallContactNx + s.wallNormal.z * this.wallContactNz;
-    if (dotOld > 0.35) {
-      s.wallNormal.x = damp(s.wallNormal.x, this.wallContactNx, 28.0, dt);
-      s.wallNormal.z = damp(s.wallNormal.z, this.wallContactNz, 28.0, dt);
-      s.wallNormal.y = 0;
-      const nLen = s.wallNormal.length();
-      if (nLen > 1e-4) s.wallNormal.multiplyScalar(1 / nLen);
+    // Advance corner-wrap grace timer
+    if (this.wallCornerWrapTimer > 0) {
+      this.wallCornerWrapTimer = Math.max(0, this.wallCornerWrapTimer - dt);
+      s.wallRunCornerWrapping = this.wallCornerWrapTimer > 0;
     } else {
-      s.wallNormal.set(this.wallContactNx, 0, this.wallContactNz);
+      s.wallRunCornerWrapping = false;
     }
-    this.wallBuildingTopY = this.wallContactTopY;
+
+    // Compute current horizontal run tangent along facade for corner-wrap detection
+    const curWallRightX = s.wallNormal.z;
+    const curWallRightZ = -s.wallNormal.x;
+    const velAlongCur = vel.x * curWallRightX + vel.z * curWallRightZ;
+    const tanAlongCur = s.wallTangent.x * curWallRightX + s.wallTangent.z * curWallRightZ;
+    const curRunSign =
+      Math.abs(velAlongCur) > 1.2
+        ? velAlongCur >= 0
+          ? 1
+          : -1
+        : tanAlongCur >= 0
+          ? 1
+          : -1;
+    const runTanX = curWallRightX * curRunSign;
+    const runTanZ = curWallRightZ * curRunSign;
+    const intoOldWall = -(this._wishDir.x * s.wallNormal.x + this._wishDir.z * s.wallNormal.z);
+
+    // 2. Continuously verify & track real polygon wall facade + Insomniac 90° Corner-Wrap!
+    const foundWall = this.probeNearestWall(pos.x, pos.y, pos.z, HERO_RADIUS + WALL_PROBE_EXTRA);
+    let alongPastCorner = 0;
+
+    if (!foundWall) {
+      // Lost current facade -> probe forward + slightly inward for a 90° skyscraper corner wrap!
+      if (
+        s.state === 'wall-running' &&
+        !s.wallRunVertical &&
+        intoOldWall >= -0.45 &&
+        this.probeCornerWrap(pos.x, pos.y, pos.z, s.wallNormal.x, s.wallNormal.z, runTanX, runTanZ)
+      ) {
+        this.applyCornerWrap(
+          this.cornerWrapNx,
+          this.cornerWrapNz,
+          this.cornerWrapCx,
+          this.cornerWrapCz,
+          this.cornerWrapTopY,
+          true
+        );
+      } else {
+        // True gap between buildings -> launch gracefully with heroic upward carry for seamless web-swinging!
+        vel.y = Math.max(vel.y, 4.5);
+        this.wallReattachCooldown = 0.16;
+        this.transitionState('airborne');
+        return;
+      }
+    } else {
+      const dotOld = s.wallNormal.x * this.wallContactNx + s.wallNormal.z * this.wallContactNz;
+      if (dotOld > 0.35) {
+        // Check whether horizontal wall-runner just stepped past the corner vertex of the current facade!
+        alongPastCorner =
+          (pos.x - this.wallContactClosestX) * runTanX +
+          (pos.z - this.wallContactClosestZ) * runTanZ;
+
+        if (
+          s.state === 'wall-running' &&
+          !s.wallRunVertical &&
+          this.wallCornerWrapTimer <= 0.1 &&
+          alongPastCorner > 0.22 &&
+          intoOldWall >= -0.45 &&
+          this.probeCornerWrap(pos.x, pos.y, pos.z, s.wallNormal.x, s.wallNormal.z, runTanX, runTanZ)
+        ) {
+          this.applyCornerWrap(
+            this.cornerWrapNx,
+            this.cornerWrapNz,
+            this.cornerWrapCx,
+            this.cornerWrapCz,
+            this.cornerWrapTopY,
+            true
+          );
+          alongPastCorner = 0;
+        } else {
+          // Smoothly align wallNormal for multi-facet curved/chamfered Manhattan towers
+          s.wallNormal.x = damp(s.wallNormal.x, this.wallContactNx, 28.0, dt);
+          s.wallNormal.z = damp(s.wallNormal.z, this.wallContactNz, 28.0, dt);
+          s.wallNormal.y = 0;
+          const nLen = s.wallNormal.length();
+          if (nLen > 1e-4) s.wallNormal.multiplyScalar(1 / nLen);
+          this.wallBuildingTopY = this.wallContactTopY;
+        }
+      } else if (
+        s.state === 'wall-running' &&
+        !s.wallRunVertical &&
+        this.wallCornerWrapTimer <= 0.1 &&
+        intoOldWall >= -0.45 &&
+        Math.abs(dotOld) < 0.72 &&
+        Math.abs(runTanX * this.wallContactNx + runTanZ * this.wallContactNz) > 0.2
+      ) {
+        // Direct 90° perpendicular facade transition (outside convex OR inside concave building corner)
+        const isConvex = runTanX * this.wallContactNx + runTanZ * this.wallContactNz > 0.2;
+        this.applyCornerWrap(
+          this.wallContactNx,
+          this.wallContactNz,
+          this.wallContactClosestX,
+          this.wallContactClosestZ,
+          this.wallContactTopY,
+          isConvex
+        );
+      } else {
+        s.wallNormal.set(this.wallContactNx, 0, this.wallContactNz);
+        this.wallBuildingTopY = this.wallContactTopY;
+      }
+    }
 
     // 3. Automatic Fluid Rooftop Ledge Vault when reaching topY!
-    if (pos.y + 0.95 >= this.wallBuildingTopY && (vel.y > -1.0 || s.wallRunVertical)) {
+    if (pos.y + 1.05 >= this.wallBuildingTopY && (vel.y > -1.5 || s.wallRunVertical)) {
       this.triggerRooftopLedgeVault();
       return;
     }
@@ -2178,76 +2395,150 @@ export class HeroTraversalController {
     const alongWall = this._wishDir.x * wallRightX + this._wishDir.z * wallRightZ;
 
     // Stepping deliberately away from wall while looking outward detaches smoothly
-    if (intoWall < -0.68 && !input.sprintHeld) {
+    // (guarded during corner-wrap grace so old camera direction never drops a corner wrap!)
+    if (intoWall < -0.68 && !input.sprintHeld && this.wallCornerWrapTimer <= 0) {
       vel.x = s.wallNormal.x * 6.5 + this._wishDir.x * 6.0;
-      vel.y = Math.max(vel.y * 0.4, 2.5);
+      vel.y = Math.max(vel.y * 0.4, 3.5);
       vel.z = s.wallNormal.z * 6.5 + this._wishDir.z * 6.0;
       this.wallReattachCooldown = WALL_REATTACH_COOLDOWN;
       this.transitionState('airborne');
       return;
     }
 
-    // 5. Wall-Run (Vertical & Horizontal) vs Wall-Crawl (idle/slow cling)
-    const wantRun = moveMag > 0.16 && (input.sprintHeld || s.state === 'wall-running' || moveMag > 0.55);
+    // 5. Stay in exhilarating Wall-Running while moving; ONLY enter Wall-Crawling when genuinely stopped!
+    const activelyMoving = moveMag >= 0.08 || input.sprintHeld || this.wallCornerWrapTimer > 0;
+    const shouldDropToCrawl =
+      moveMag < 0.08 && this.wallRunCarrySpeed < 4.5 && !input.sprintHeld && this.wallCornerWrapTimer <= 0;
 
-    if (wantRun) {
+    if (!shouldDropToCrawl) {
       if (s.state !== 'wall-running') {
+        this.wallRunCarrySpeed = Math.max(this.wallRunCarrySpeed, WALL_RUN_HORIZ_SPEED * 0.9);
         this.transitionState('wall-running');
       }
 
-      if (intoWall > 0.28 || (Math.abs(alongWall) < 0.22 && moveMag > 0.25 && intoWall >= -0.1)) {
-        // Vertical skyscraper sprint straight UP at 18 m/s (with diagonal facade steering!)
-        s.wallRunVertical = true;
-        const climbScale = clamp(intoWall * 1.2 + (input.sprintHeld ? 0.35 : 0.15), 0.6, 1.0);
-        const targetVy = WALL_RUN_VERT_SPEED * climbScale;
-        const targetAlong = alongWall * 9.5;
+      // Smart Vertical / Diagonal vs Horizontal Wall-Run mode selection (with hysteresis against flicker)
+      if (this.wallCornerWrapTimer > 0) {
+        s.wallRunVertical = false;
+      } else if (activelyMoving) {
+        const wantHoriz = Math.abs(alongWall) > 0.25 && intoWall <= 0.35;
+        if (s.wallRunVertical) {
+          if (wantHoriz && intoWall <= 0.30) {
+            s.wallRunVertical = false;
+          }
+        } else {
+          if (intoWall > 0.35 || (Math.abs(alongWall) <= 0.20 && moveMag >= 0.08 && intoWall >= -0.05)) {
+            s.wallRunVertical = true;
+          }
+        }
+      }
+
+      if (s.wallRunVertical) {
+        // Vertical / Diagonal Skyscraper Sprint UP (19..25+ m/s upward + responsive lateral steering!)
+        const vertCruise =
+          WALL_RUN_VERT_SPEED *
+          clamp(0.95 + Math.max(0, intoWall) * 0.12, 0.95, 1.07) *
+          (input.sprintHeld ? 1.08 : 1.0);
+
+        if (activelyMoving) {
+          // Decay high-speed entry carry gracefully over ~1.4s toward exhilarating cruise speed
+          this.wallRunCarrySpeed = damp(this.wallRunCarrySpeed, vertCruise, 1.65, dt);
+        } else {
+          this.wallRunCarrySpeed = damp(this.wallRunCarrySpeed, 0, 5.5, dt);
+        }
+
+        const targetVy = activelyMoving
+          ? clamp(this.wallRunCarrySpeed, 19.0, WALL_RUN_CARRY_MAX)
+          : this.wallRunCarrySpeed;
+        const targetAlong = activelyMoving ? alongWall * 11.5 : 0;
 
         vel.x = damp(vel.x, wallRightX * targetAlong, 16.0, dt);
         vel.y = damp(vel.y, targetVy, 16.0, dt);
         vel.z = damp(vel.z, wallRightZ * targetAlong, 16.0, dt);
 
-        s.wallTangent.set(wallRightX * targetAlong, targetVy, wallRightZ * targetAlong);
+        s.wallTangent.set(wallRightX * targetAlong, Math.max(targetVy, 1.0), wallRightZ * targetAlong);
         if (s.wallTangent.lengthSq() > 1e-4) s.wallTangent.normalize();
+        s.wallRunLean = damp(s.wallRunLean ?? 0, 0, 10.0, dt);
       } else {
-        // Horizontal wall-run smoothly across Manhattan facades at 16.5 m/s!
-        s.wallRunVertical = false;
-        const sideDir = alongWall >= 0 ? 1 : -1;
-        const speedMag = WALL_RUN_HORIZ_SPEED * clamp(Math.abs(alongWall) * 1.15 + (input.sprintHeld ? 0.2 : 0), 0.55, 1.0);
-        const targetAlong = sideDir * speedMag;
-        // Slight vertical control from camera pitch / forward lean while sprinting sideways
-        const targetVy = clamp(intoWall * 9.0 + this._camFwd3D.y * 5.0, -3.5, 8.5);
+        // Horizontal Wall-Run across glass facades (18..24+ m/s, zero downward gravity sag!)
+        let sideDir: number;
+        if (this.wallCornerWrapTimer > 0 || Math.abs(alongWall) < 0.15) {
+          const curSignDot = s.wallTangent.x * wallRightX + s.wallTangent.z * wallRightZ;
+          sideDir =
+            Math.abs(curSignDot) > 0.1
+              ? curSignDot >= 0
+                ? 1
+                : -1
+              : vel.x * wallRightX + vel.z * wallRightZ >= 0
+                ? 1
+                : -1;
+        } else {
+          sideDir = alongWall >= 0 ? 1 : -1;
+        }
 
-        vel.x = damp(vel.x, wallRightX * targetAlong, 14.0, dt);
-        vel.y = damp(vel.y, targetVy, 10.0, dt);
-        vel.z = damp(vel.z, wallRightZ * targetAlong, 14.0, dt);
+        const horizCruise =
+          WALL_RUN_HORIZ_SPEED *
+          clamp(0.97 + Math.abs(alongWall) * 0.08, 0.97, 1.05) *
+          (input.sprintHeld ? 1.12 : 1.0);
+
+        if (activelyMoving) {
+          // Decay high-speed entry carry gracefully over ~1.4s toward exhilarating cruise speed
+          this.wallRunCarrySpeed = damp(this.wallRunCarrySpeed, horizCruise, 1.65, dt);
+        } else {
+          this.wallRunCarrySpeed = damp(this.wallRunCarrySpeed, 0, 5.5, dt);
+        }
+
+        const speedMag = activelyMoving
+          ? clamp(this.wallRunCarrySpeed, 18.0, WALL_RUN_CARRY_MAX)
+          : this.wallRunCarrySpeed;
+        const targetAlong = sideDir * speedMag;
+
+        // Gentle vertical pitch control from camera pitch & wishDir (-2.5..+11.0 m/s) — NEVER sags!
+        let targetVy = 0;
+        if (activelyMoving) {
+          const pitchDrive = clamp(this._camFwd3D.y, -0.55, 0.85);
+          const rawVy = intoWall * 10.5 + pitchDrive * 8.5 + (input.sprintHeld ? 1.2 : 0.4);
+          targetVy = clamp(rawVy, -2.5, 11.0);
+        }
+
+        vel.x = damp(vel.x, wallRightX * targetAlong, 15.0, dt);
+        vel.y = damp(vel.y, targetVy, 12.0, dt);
+        vel.z = damp(vel.z, wallRightZ * targetAlong, 15.0, dt);
 
         s.wallTangent.set(wallRightX * sideDir, 0, wallRightZ * sideDir);
+        // Signed lateral lean: +1 when wall is on hero's right (sideDir = -1), -1 when wall is on hero's left (sideDir = +1)
+        s.wallRunLean = damp(s.wallRunLean ?? 0, -sideDir, 10.0, dt);
       }
     } else {
-      // Precision Wall-Crawling / Facade Cling
+      // Precision Wall-Crawling / Stationary Spider-Cling
       if (s.state !== 'wall-crawling') {
         this.transitionState('wall-crawling');
       }
+      this.wallRunCarrySpeed = 0;
       s.wallRunVertical = true;
       const crawlUp = clamp(intoWall * WALL_CRAWL_SPEED, -WALL_CRAWL_SPEED, WALL_CRAWL_SPEED);
       const crawlSide = clamp(alongWall * WALL_CRAWL_SPEED, -WALL_CRAWL_SPEED, WALL_CRAWL_SPEED);
       vel.x = damp(vel.x, wallRightX * crawlSide, 20.0, dt);
       vel.y = damp(vel.y, crawlUp, 20.0, dt);
       vel.z = damp(vel.z, wallRightZ * crawlSide, 20.0, dt);
+      s.wallRunLean = damp(s.wallRunLean ?? 0, 0, 12.0, dt);
     }
 
-    // Remove any residual normal component and gently adhere to facade
+    // Remove any residual normal component and maintain crisp facade adherence (HERO_WALL_STANDOFF)
     const vDotN = vel.x * s.wallNormal.x + vel.z * s.wallNormal.z;
     vel.x -= s.wallNormal.x * vDotN;
     vel.z -= s.wallNormal.z * vDotN;
 
     pos.addScaledVector(vel, dt);
 
-    // Gently keep standoff clamped cleanly against facade exterior
-    if (this.wallContactDist > HERO_WALL_STANDOFF + 0.03) {
-      const pull = Math.min(this.wallContactDist - HERO_WALL_STANDOFF, 6.0 * dt);
-      pos.x -= s.wallNormal.x * pull;
-      pos.z -= s.wallNormal.z * pull;
+    // Crisp zero-jitter standoff adherence along current facade (skip while stepping off a corner vertex)
+    if (Number.isFinite(this.wallContactDist) && alongPastCorner <= 0.15) {
+      const distErr = this.wallContactDist - HERO_WALL_STANDOFF;
+      if (Math.abs(distErr) > 0.004) {
+        const maxStep = 14.0 * dt;
+        const corr = clamp(distErr * (1 - Math.exp(-22.0 * dt)), -maxStep, maxStep);
+        pos.x -= s.wallNormal.x * corr;
+        pos.z -= s.wallNormal.z * corr;
+      }
     }
 
     // Step down cleanly to ground if running down to street level
@@ -2271,23 +2562,199 @@ export class HeroTraversalController {
     }
   }
 
+  /**
+   * Probes forward + slightly inward (`pos + tangent * 0.65 - wallNormal * 1.15`) around a
+   * skyscraper's 90° corner to find a perpendicular continuation facade on the same building
+   * or a flush adjacent facade. Zero allocations.
+   */
+  private probeCornerWrap(
+    px: number,
+    py: number,
+    pz: number,
+    oldNx: number,
+    oldNz: number,
+    tanX: number,
+    tanZ: number
+  ): boolean {
+    const probeX = px + tanX * 0.65 - oldNx * 1.15;
+    const probeZ = pz + tanZ * 0.65 - oldNz * 1.15;
+
+    const count = this.world.queryBuildingsNear(probeX, probeZ, 6.0, this.nearbyBuildings);
+    let found = false;
+    let bestScore = Infinity;
+    let bestNx = 0;
+    let bestNz = 1;
+    let bestCx = 0;
+    let bestCz = 0;
+    let bestTopY = 0;
+
+    for (let i = 0; i < count; i++) {
+      const b = this.nearbyBuildings[i];
+      if (py >= b.topY - 0.35 || py + HERO_HEIGHT <= b.groundY + 0.15) continue;
+
+      if (
+        probeX < b.minX - 2.4 ||
+        probeX > b.maxX + 2.4 ||
+        probeZ < b.minZ - 2.4 ||
+        probeZ > b.maxZ + 2.4
+      ) {
+        continue;
+      }
+
+      const ring = resolveColliderRing(b, this.fallbackRing);
+      if (!ring) continue;
+
+      const n = ring.length >> 1;
+      if (n < 3) continue;
+      const area2 = computeRingArea2(ring, n);
+      if (Math.abs(area2) < 1e-4) continue;
+      const sign = area2 > 0 ? 1 : -1;
+
+      for (let ei = 0; ei < n; ei++) {
+        const ej = ei + 1 < n ? ei + 1 : 0;
+        const ax = ring[ei * 2];
+        const az = ring[ei * 2 + 1];
+        const bx = ring[ej * 2];
+        const bz = ring[ej * 2 + 1];
+
+        const ex = bx - ax;
+        const ez = bz - az;
+        const edgeLenSq = ex * ex + ez * ez;
+        if (edgeLenSq < 0.04) continue;
+
+        const invLen = sign / Math.sqrt(edgeLenSq);
+        const enx = ez * invLen;
+        const enz = -ex * invLen;
+
+        // Require genuinely rotated corner facade facing forward along previous run direction
+        const dotOld = enx * oldNx + enz * oldNz;
+        if (Math.abs(dotOld) >= 0.72) continue;
+        const dotTan = enx * tanX + enz * tanZ;
+        if (dotTan <= 0.22) continue;
+
+        // Closest point on edge to corner probe point
+        let tProbe = ((probeX - ax) * ex + (probeZ - az) * ez) / edgeLenSq;
+        if (tProbe < 0) tProbe = 0;
+        else if (tProbe > 1) tProbe = 1;
+        const pCx = ax + ex * tProbe;
+        const pCz = az + ez * tProbe;
+
+        const dProbeSq = (probeX - pCx) * (probeX - pCx) + (probeZ - pCz) * (probeZ - pCz);
+        if (dProbeSq > 2.25 * 2.25) continue;
+
+        // Closest point on edge to current hero position (keeps wrap transition silky smooth!)
+        let tPos = ((px - ax) * ex + (pz - az) * ez) / edgeLenSq;
+        if (tPos < 0) tPos = 0;
+        else if (tPos > 1) tPos = 1;
+        const hCx = ax + ex * tPos;
+        const hCz = az + ez * tPos;
+
+        const dHeroSq = (px - hCx) * (px - hCx) + (pz - hCz) * (pz - hCz);
+        if (dHeroSq > 2.4 * 2.4) continue;
+
+        // Blend point slightly past the corner vertex along the new facade edge
+        const anchorCx = hCx + (pCx - hCx) * 0.55;
+        const anchorCz = hCz + (pCz - hCz) * 0.55;
+        const snapX = anchorCx + enx * HERO_WALL_STANDOFF;
+        const snapZ = anchorCz + enz * HERO_WALL_STANDOFF;
+        if (pointInRing2D(snapX, snapZ, ring, n)) continue;
+
+        const score = dProbeSq + dHeroSq * 0.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestNx = enx;
+          bestNz = enz;
+          bestCx = anchorCx;
+          bestCz = anchorCz;
+          bestTopY = b.topY;
+          found = true;
+        }
+      }
+    }
+
+    if (found) {
+      this.cornerWrapNx = bestNx;
+      this.cornerWrapNz = bestNz;
+      this.cornerWrapCx = bestCx;
+      this.cornerWrapCz = bestCz;
+      this.cornerWrapTopY = bestTopY;
+    }
+    return found;
+  }
+
+  private applyCornerWrap(
+    newNx: number,
+    newNz: number,
+    anchorCx: number,
+    anchorCz: number,
+    newTopY: number,
+    isConvex: boolean
+  ): void {
+    const s = this.state;
+    const pos = s.position;
+    const vel = s.velocity;
+
+    const oldNx = s.wallNormal.x;
+    const oldNz = s.wallNormal.z;
+
+    const newWallRightX = newNz;
+    const newWallRightZ = -newNx;
+
+    // Outside convex 90° corner wraps toward -oldNormal; inside concave corner wraps toward +oldNormal
+    const desiredX = isConvex ? -oldNx : oldNx;
+    const desiredZ = isConvex ? -oldNz : oldNz;
+    const wrapSign = desiredX * newWallRightX + desiredZ * newWallRightZ >= 0 ? 1 : -1;
+    const newTanX = newWallRightX * wrapSign;
+    const newTanZ = newWallRightZ * wrapSign;
+
+    // Snap cleanly to HERO_WALL_STANDOFF on the new facade
+    pos.x = anchorCx + newNx * HERO_WALL_STANDOFF;
+    pos.z = anchorCz + newNz * HERO_WALL_STANDOFF;
+
+    // Rotate horizontal velocity onto new facade tangent preserving >= 94% speed!
+    const oldHorizSpd = Math.hypot(vel.x, vel.z);
+    const preservedSpd = Math.max(
+      oldHorizSpd * 0.94,
+      Math.min(this.wallRunCarrySpeed * 0.94, WALL_RUN_CARRY_MAX),
+      WALL_RUN_HORIZ_SPEED * 0.92
+    );
+    vel.x = newTanX * preservedSpd;
+    vel.z = newTanZ * preservedSpd;
+    vel.y = clamp(vel.y, -2.5, 11.0);
+
+    this.wallRunCarrySpeed = Math.max(this.wallRunCarrySpeed * 0.94, preservedSpd);
+    s.wallNormal.set(newNx, 0, newNz);
+    s.wallTangent.set(newTanX, 0, newTanZ);
+    s.wallRunVertical = false;
+    this.wallBuildingTopY = newTopY;
+    this.wallContactNx = newNx;
+    this.wallContactNz = newNz;
+    this.wallContactTopY = newTopY;
+    this.wallContactDist = HERO_WALL_STANDOFF;
+    this.wallContactClosestX = anchorCx;
+    this.wallContactClosestZ = anchorCz;
+    this.wallCornerWrapTimer = WALL_CORNER_WRAP_DURATION;
+    s.wallRunCornerWrapping = true;
+  }
+
   private triggerRooftopLedgeVault(): void {
     const s = this.state;
     const pos = s.position;
 
     // Vault fluidly UP and OVER the skyscraper parapet onto the rooftop!
-    pos.y = this.wallBuildingTopY + 0.14;
+    pos.y = this.wallBuildingTopY + 0.16;
     pos.x -= s.wallNormal.x * 0.72;
     pos.z -= s.wallNormal.z * 0.72;
 
     s.velocity.set(
-      -s.wallNormal.x * 13.5 + s.velocity.x * 0.25,
-      10.8,
-      -s.wallNormal.z * 13.5 + s.velocity.z * 0.25
+      -s.wallNormal.x * 14.5 + s.velocity.x * 0.22,
+      11.5,
+      -s.wallNormal.z * 14.5 + s.velocity.z * 0.22
     );
     s.airSpinRate.set(-4.2, 0, 0);
     s.zipCharges = MAX_ZIP_CHARGES;
     this.wallReattachCooldown = 0.28;
+    this.events.onWallVault?.(pos, s.wallNormal);
     this.transitionState('airborne');
   }
 
@@ -2716,6 +3183,13 @@ export class HeroTraversalController {
     // -----------------------------------------------------------------------
     // Pass 2: Exact 2D Polygon Wall Collision Resolution (3 iterations for corners/alleys)
     // -----------------------------------------------------------------------
+    // Snapshot pre-collision momentum so Pass 3 wall-run attachment preserves true swing/dive/sprint speed!
+    const preWallVx = vel.x;
+    const preWallVy = vel.y;
+    const preWallVz = vel.z;
+    const preWallHSpeed = Math.hypot(preWallVx, preWallVz);
+    const preWallSpeed = Math.hypot(preWallVx, preWallVy, preWallVz);
+
     let hitWall = false;
     let hitWallNx = 0;
     let hitWallNz = 1;
@@ -2806,28 +3280,52 @@ export class HeroTraversalController {
     }
 
     // -----------------------------------------------------------------------
-    // Pass 3: Seamless Wall-Run Attachment on Facade Impact
+    // Pass 3: Insomniac Auto-Wall-Run Attachment (Eliminates Passive Wall-Sliding!)
     // -----------------------------------------------------------------------
     if (
       hitWall &&
       this.wallReattachCooldown <= 0 &&
       s.state !== 'wall-running' &&
       s.state !== 'wall-crawling' &&
-      hitWallTopY - pos.y > 1.35
+      hitWallTopY - pos.y > 1.2
     ) {
       const wishIntoWall = -(this._wishDir.x * hitWallNx + this._wishDir.z * hitWallNz);
-      const canAttachFromSwing = s.state === 'swinging' && input.sprintHeld;
+      const holdingSwing = input.swingHeld || input.swingLeftHeld;
+
+      // From swinging: auto-attach cleanly unless deliberately steering away (wishIntoWall < -0.45)
+      const canAttachFromSwing =
+        s.state === 'swinging' &&
+        wishIntoWall >= -0.45 &&
+        (moveMag > 0.08 || hitWallInwardSpeed > 2.0 || input.sprintHeld || holdingSwing);
+
+      // From grounded / landing-roll: running into a facade steps smoothly UP without requiring Shift
       const canAttachFromGround =
         (s.state === 'grounded' || s.state === 'landing-roll') &&
-        input.sprintHeld &&
-        wishIntoWall > 0.35;
+        wishIntoWall > 0.40 &&
+        (input.sprintHeld || preWallHSpeed > 5.0 || moveMag > 0.75);
+
+      // From airborne / diving / web-zipping / gliding: immediately catch facade unless pulling away
       const canAttachFromAir =
         !s.grounded &&
         s.state !== 'swinging' &&
-        (input.sprintHeld || wishIntoWall > 0.2 || (moveMag > 0.15 && hitWallInwardSpeed > 2.2));
+        wishIntoWall > -0.35 &&
+        (moveMag > 0.08 ||
+          hitWallInwardSpeed > 1.2 ||
+          input.sprintHeld ||
+          preWallSpeed > 4.0 ||
+          s.speed > 4.0);
 
       if (canAttachFromSwing || canAttachFromGround || canAttachFromAir) {
-        this.attachToWall(hitWallNx, hitWallNz, hitWallTopY);
+        this.attachToWall(
+          hitWallNx,
+          hitWallNz,
+          hitWallTopY,
+          Math.max(preWallSpeed, s.speed),
+          preWallVx,
+          preWallVy,
+          preWallVz,
+          s.state === 'swinging'
+        );
       }
     }
 
@@ -2972,6 +3470,8 @@ export class HeroTraversalController {
     let bestNx = 0;
     let bestNz = 1;
     let bestTopY = 0;
+    let bestClosestX = px;
+    let bestClosestZ = pz;
 
     for (let i = 0; i < count; i++) {
       const b = this.nearbyBuildings[i];
@@ -2997,6 +3497,8 @@ export class HeroTraversalController {
         bestNx = this.edgeQuery.normalX;
         bestNz = this.edgeQuery.normalZ;
         bestTopY = b.topY;
+        bestClosestX = this.edgeQuery.closestX;
+        bestClosestZ = this.edgeQuery.closestZ;
         found = true;
       }
     }
@@ -3006,6 +3508,8 @@ export class HeroTraversalController {
       this.wallContactNz = bestNz;
       this.wallContactTopY = bestTopY;
       this.wallContactDist = bestDist;
+      this.wallContactClosestX = bestClosestX;
+      this.wallContactClosestZ = bestClosestZ;
     } else {
       this.wallContactDist = Infinity;
     }
@@ -3135,9 +3639,13 @@ export class HeroTraversalController {
           runDir.set(vel.x * 0.35, Math.max(vel.y, 4.0), vel.z * 0.35);
           s.facingYaw = wrapAngle(Math.atan2(s.wallNormal.x, s.wallNormal.z));
         } else {
-          runDir.copy(s.wallTangent);
-          if (runDir.lengthSq() > 1e-4) {
-            s.facingYaw = wrapAngle(Math.atan2(-runDir.x, -runDir.z));
+          if (hSpeed > 1.5) {
+            runDir.set(vel.x, vel.y * 0.45, vel.z);
+          } else {
+            runDir.copy(s.wallTangent);
+          }
+          if (s.wallTangent.lengthSq() > 1e-4) {
+            s.facingYaw = wrapAngle(Math.atan2(-s.wallTangent.x, -s.wallTangent.z));
           }
         }
         if (runDir.lengthSq() > 1e-4) {
@@ -3162,6 +3670,15 @@ export class HeroTraversalController {
         s.bodyQuat.normalize();
       }
     } else {
+      // Smoothly damp wallRunLean back to neutral whenever not wall-running
+      const curLean = s.wallRunLean ?? 0;
+      if (Math.abs(curLean) > 1e-4) {
+        s.wallRunLean = damp(curLean, 0, 12.0, dt);
+        if (Math.abs(s.wallRunLean) <= 1e-4) s.wallRunLean = 0;
+      } else {
+        s.wallRunLean = 0;
+      }
+
       // Standard upright / aerodynamic / pendulum yaw tracking
       if (s.state === 'grounded' || s.state === 'landing-roll') {
         if (moveMag > 0.08) {
@@ -3284,6 +3801,11 @@ export class HeroTraversalController {
 
   private transitionState(next: TraversalState): void {
     if (this.state.state !== next) {
+      if (this.state.state === 'wall-running' && next !== 'wall-running') {
+        this.wallCornerWrapTimer = 0;
+        this.state.wallRunCornerWrapping = false;
+        this.wallRunCarrySpeed = 0;
+      }
       this.state.state = next;
       this.state.stateTime = 0;
     }

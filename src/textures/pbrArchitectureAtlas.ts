@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { LightingState } from '../types';
+import { CLOUD_SHADOW_GLSL_SNIPPET } from '../rendering/volumetricClouds';
 
 export interface ArchitectureMaterialSet {
   styles: THREE.MeshStandardMaterial[]; // length 6, indexed by BuildingStyle 0..5
@@ -25,6 +26,15 @@ interface SharedArchUniforms {
   uSkyHorizonColor: { value: THREE.Color };
   uSkyAmbientColor: { value: THREE.Color };
   uCameraPos: { value: THREE.Vector3 };
+  uCloudWindOffset: { value: THREE.Vector2 };
+  uCloudCoverage: { value: number };
+  uCloudDensity: { value: number };
+  uCloudShadowStrength: { value: number };
+  uSnowCover: { value: number };
+  uFogHeightDensity: { value: number };
+  uLightningFlash: { value: number };
+  uLightningDir: { value: THREE.Vector3 };
+  uRainIntensity: { value: number };
 }
 
 interface BuildingShaderConfig {
@@ -2958,14 +2968,29 @@ const WORLD_POS_VERT_BODY = /* glsl */ `
 }
 `;
 
-// Lightweight shared surface helpers (used by ground, grass, and building shaders — 100% Adreno 740 safe!)
+// Unified shared surface, weather & volumetric cloud-shadow helpers (all 13 materials — 100% Adreno 740 / ANGLE HLSL safe!)
 const ARCH_GLSL_SURFACE_HELPERS = /* glsl */ `
 varying vec3 vArchWorldPos;
 varying vec3 vArchWorldNormal;
 
 uniform float uTime;
+uniform float uNightEmissive;
 uniform float uWetness;
 uniform float uQualityTier;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uSkyHorizonColor;
+uniform vec3 uSkyAmbientColor;
+uniform vec3 uCameraPos;
+uniform vec2 uCloudWindOffset;
+uniform float uCloudCoverage;
+uniform float uCloudDensity;
+uniform float uCloudShadowStrength;
+uniform float uSnowCover;
+uniform float uFogHeightDensity;
+uniform float uLightningFlash;
+uniform vec3 uLightningDir;
+uniform float uRainIntensity;
 
 // Strictly GLSL ES spec-compliant inverted smoothstep (edge0 < edge1 guaranteed on Adreno 740)
 float archRevSmoothstep( float lo, float hi, float x ) {
@@ -3007,20 +3032,76 @@ float archPuddleFbm( vec2 p ) {
   v += archNoise2D( wp * 4.53 + vec2( -13.2, 23.6 ) ) * 0.15;
   return v;
 }
+
+// Subtle view-dependent micro-crystal ice sparkle on sunlit & moonlit winter snow (Adreno-safe, zero pow)
+vec3 archSnowCrystalGlint( vec3 worldPos, vec3 worldNorm, float snowMask, float cloudSunMul ) {
+  vec3 glintOut = vec3( 0.0 );
+  if ( snowMask > 0.12 ) {
+    vec3 toCamS = uCameraPos - worldPos;
+    float camDistS = length( toCamS );
+    float glintFade = archRevSmoothstep( 18.0, 78.0, camDistS );
+    if ( glintFade > 0.01 ) {
+      vec3 Vs = camDistS > 1e-4 ? ( toCamS / camDistS ) : vec3( 0.0, 1.0, 0.0 );
+      float nLenS = length( worldNorm );
+      vec3 Ns = nLenS > 1e-4 ? ( worldNorm / nLenS ) : vec3( 0.0, 1.0, 0.0 );
+      vec2 sparkCell = floor( worldPos.xz * 7.5 + Vs.xz * 1.8 );
+      float sparkA = archHash21( sparkCell );
+      float sparkB = archHash21( sparkCell + vec2( 41.7, 19.3 ) + floor( Vs.xz * 5.0 ) );
+      float crystal = smoothstep( 0.945, 0.995, sparkA ) * smoothstep( 0.55, 0.95, sparkB );
+      vec3 halfSun = uSunDir + Vs;
+      float hLen = length( halfSun );
+      float sunGlintAlign = hLen > 1e-4 ? max( dot( Ns, halfSun / hLen ), 0.0 ) : 0.0;
+      float glintPower = crystal * glintFade * snowMask * ( 0.22 + 0.78 * sunGlintAlign );
+      vec3 glintTint = mix(
+        uSunColor * 1.15 + vec3( 0.18, 0.24, 0.34 ),
+        vec3( 0.85, 0.92, 1.0 ),
+        uNightEmissive * 0.65
+      );
+      glintOut = glintTint * ( glintPower * 0.42 * mix( 1.0, cloudSunMul, 0.65 ) );
+    }
+  }
+  return glintOut;
+}
+
+${CLOUD_SHADOW_GLSL_SNIPPET}
 `;
 
-const ARCH_GLSL_LIGHTING_UNIFORMS = /* glsl */ `
-uniform float uNightEmissive;
-uniform vec3 uSunDir;
-uniform vec3 uSunColor;
-uniform vec3 uSkyHorizonColor;
-uniform vec3 uSkyAmbientColor;
-uniform vec3 uCameraPos;
+// Atmospheric street-canyon & Hudson River altitude-exponential height-fog (injected at #include <fog_fragment>)
+const ARCH_GLSL_HEIGHT_FOG_FRAGMENT = /* glsl */ `
+#include <fog_fragment>
+if ( uFogHeightDensity > 0.005 ) {
+  float hfDist = length( vViewPosition );
+  float hfAltMist = exp( -max( vArchWorldPos.y - 4.0, 0.0 ) * 0.018 );
+  float hfCamMist = exp( -max( uCameraPos.y - 4.0, 0.0 ) * 0.018 );
+  float hfRange = max( hfDist - 14.0, 0.0 );
+  float hfOptical = hfRange * ( 0.0024 * clamp( uFogHeightDensity, 0.0, 1.5 ) ) * hfAltMist * ( 0.68 + 0.32 * hfCamMist );
+  float hfFactor = clamp( 1.0 - exp( -hfOptical ), 0.0, 0.86 );
+
+  vec3 hfMistCol = vec3( 0.5 );
+  #ifdef USE_FOG
+    hfMistCol = fogColor;
+  #else
+    hfMistCol = pow( clamp( uSkyHorizonColor, vec3( 1e-5 ), vec3( 1.0 ) ), vec3( 0.454545 ) );
+  #endif
+
+  vec3 hfViewVec = vArchWorldPos - uCameraPos;
+  float hfViewLen = length( hfViewVec );
+  vec3 hfViewDir = hfViewLen > 1e-4 ? ( hfViewVec / hfViewLen ) : vec3( 0.0, 0.0, -1.0 );
+  float hfSunDot = max( dot( hfViewDir, uSunDir ), 0.0 );
+  float hfSunScatter = hfSunDot * hfSunDot * archRevSmoothstep( 0.40, 0.85, uNightEmissive ) * 0.14;
+  vec3 hfSunSrgb = pow( clamp( uSunColor, vec3( 1e-5 ), vec3( 1.0 ) ), vec3( 0.454545 ) );
+  hfMistCol = mix( hfMistCol, hfSunSrgb, hfSunScatter );
+
+  if ( uLightningFlash > 0.01 ) {
+    hfMistCol = min( hfMistCol + vec3( 0.28, 0.36, 0.50 ) * ( uLightningFlash * 0.32 ), vec3( 1.0 ) );
+  }
+
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, hfMistCol, hfFactor );
+}
 `;
 
 // Facade-only 3D parallax room-box helpers (ONLY compiled into building/podium shaders, never ground/grass/metal!)
 const ARCH_GLSL_PARALLAX_HELPERS = /* glsl */ `
-${ARCH_GLSL_LIGHTING_UNIFORMS}
 
 // Constant across every pixel of a flat vertical facade wall (never splits windows!)
 vec2 archWallSeed( vec3 worldPos, vec3 worldNorm ) {
@@ -3330,14 +3411,24 @@ function bindSharedArchUniforms(
   shader.uniforms.uSkyHorizonColor = shared.uSkyHorizonColor;
   shader.uniforms.uSkyAmbientColor = shared.uSkyAmbientColor;
   shader.uniforms.uCameraPos = shared.uCameraPos;
+  shader.uniforms.uCloudWindOffset = shared.uCloudWindOffset;
+  shader.uniforms.uCloudCoverage = shared.uCloudCoverage;
+  shader.uniforms.uCloudDensity = shared.uCloudDensity;
+  shader.uniforms.uCloudShadowStrength = shared.uCloudShadowStrength;
+  shader.uniforms.uSnowCover = shared.uSnowCover;
+  shader.uniforms.uFogHeightDensity = shared.uFogHeightDensity;
+  shader.uniforms.uLightningFlash = shared.uLightningFlash;
+  shader.uniforms.uLightningDir = shared.uLightningDir;
+  shader.uniforms.uRainIntensity = shared.uRainIntensity;
 }
 
 /**
  * Unified PS5 Building & Podium Shader Hook (Styles 0..5 + Podium)
- * Single shared program (`arch-facade-parallax-v3`) with ZERO extra draw calls:
+ * Single shared program (`arch-facade-parallax-v4`) with ZERO extra draw calls:
  *  - World-Space Manhattan Street-Canyon AO (0..28m: 0.48 -> 1.0) + Cool Blue Sky-Shadow Bounce
  *  - Urban Base Grime near sidewalks + Baked Per-Floor Cornice Overhang AO
  *  - Altitude Golden Sunlight Gradient on upper tower floors (28m -> 150m+)
+ *  - Real-Time Moving Volumetric Atlantic Cloud Shadows + Winter Ledge Snow + Storm Lightning Glare + Street-Canyon Height-Fog
  *  - Bulletproof `vertexColors: true` support (honors tileGeometryBuilder.ts tint & height-AO)
  *  - Dual-Layer Physical Glazing (Fresnel Sky/Sunset Mirror + 3D Parallax Office Interiors)
  */
@@ -3362,7 +3453,7 @@ function attachBuildingParallaxShader(
     uGlassReflectStrength: { value: cfg.glassReflectStrength },
   };
 
-  material.customProgramCacheKey = () => 'arch-facade-parallax-v3';
+  material.customProgramCacheKey = () => 'arch-facade-parallax-v4';
   material.onBeforeCompile = (shader: THREE.WebGLProgramParametersWithUniforms) => {
     bindSharedArchUniforms(shader, shared);
 
@@ -3406,6 +3497,18 @@ float archCanyonAO = 1.0;
 float archCorniceAO = 1.0;
 float archUpperSun = 0.0;
 float archGlassMask = 0.0;
+float archCloudSunMul = 1.0;
+float archSnowMask = 0.0;
+if ( uCloudShadowStrength > 0.005 && uCloudCoverage > 0.005 ) {
+  archCloudSunMul = sampleWorldCloudShadow(
+    vArchWorldPos.xz,
+    uSunDir,
+    uCloudWindOffset,
+    uCloudCoverage,
+    uCloudDensity,
+    uCloudShadowStrength
+  );
+}
 #if defined( USE_MAP ) && defined( USE_ROUGHNESSMAP ) && defined( USE_NORMALMAP_TANGENTSPACE )
 {
   float glassMask = smoothstep( 0.55, 0.88, texelRoughness.r );
@@ -3470,6 +3573,32 @@ float archGlassMask = 0.0;
     roughnessFactor = mix( roughnessFactor, min( roughnessFactor, 0.16 ), wetFactor * 0.78 );
   }
 
+  // Winter snow accumulation on upward-facing building ledges/setbacks & subtle frost rims on stone cornices
+  if ( uSnowCover > 0.005 ) {
+    float upMask = smoothstep( 0.52, 0.88, vArchWorldNormal.y );
+    float snowFbm = archFbm2( vArchWorldPos.xz * 0.065 + vec2( vArchWorldPos.y * 0.03, -7.4 ) );
+    float snowThresh = mix( 0.85, 0.08, uSnowCover );
+    float ledgeSnow = smoothstep( snowThresh - 0.14, snowThresh + 0.14, snowFbm )
+      * smoothstep( 0.0, 0.18, uSnowCover ) * upMask;
+    float sillBand = smoothstep( 0.86, 0.95, floorV ) * archRevSmoothstep( 0.97, 1.0, floorV );
+    float corniceSnow = sillBand * ( 1.0 - glassMask ) * smoothstep( 0.35, 0.95, uSnowCover )
+      * smoothstep( 0.32, 0.78, snowFbm ) * 0.42;
+    float snowMask = clamp( max( ledgeSnow, corniceSnow ), 0.0, 1.0 );
+    if ( snowMask > 0.005 ) {
+      vec3 snowAlbedo = mix( vec3( 0.82, 0.87, 0.95 ), vec3( 0.88, 0.92, 0.97 ), snowFbm );
+      snowAlbedo = mix( snowAlbedo, vec3( 0.86, 0.90, 0.96 ), 0.5 );
+      diffuseColor.rgb = mix( diffuseColor.rgb, snowAlbedo, snowMask * 0.92 );
+      roughnessFactor = mix( roughnessFactor, 0.58, snowMask );
+      metalnessFactor = mix( metalnessFactor, 0.0, snowMask );
+      vec3 sNormMix = mix( normal, nonPerturbedNormal, ledgeSnow * 0.72 );
+      float sNormLen = length( sNormMix );
+      normal = sNormLen > 1e-4 ? ( sNormMix / sNormLen ) : nonPerturbedNormal;
+      glassMask *= ( 1.0 - ledgeSnow );
+      archGlassMask = glassMask;
+      archSnowMask = snowMask;
+    }
+  }
+
   // Replace raw emissive with physically-coupled Dual-Layer Glazing (Sky/Sunset Fresnel + 3D Parallax Interior)
   vec3 rawEmissive = totalEmissiveRadiance;
   totalEmissiveRadiance = vec3( 0.0 );
@@ -3493,7 +3622,9 @@ float archGlassMask = 0.0;
     float wRLen = length( wRightRaw );
     vec3 wRight = wRLen > 1e-4 ? ( wRightRaw / wRLen ) : vec3( 1.0, 0.0, 0.0 );
     vec3 wUp = cross( wN, wRight );
-    vec3 glassWorldN = normalize( wN + wRight * ( pTiltX + paneUv.x * 0.028 ) + wUp * ( pTiltY + paneUv.y * 0.022 ) );
+    vec3 glassNMix = wN + wRight * ( pTiltX + paneUv.x * 0.028 ) + wUp * ( pTiltY + paneUv.y * 0.022 );
+    float glassNLen = length( glassNMix );
+    vec3 glassWorldN = glassNLen > 1e-4 ? ( glassNMix / glassNLen ) : wN;
 
     vec3 toCamW = uCameraPos - vArchWorldPos;
     float toCamWLen = length( toCamW );
@@ -3524,10 +3655,11 @@ float archGlassMask = 0.0;
     float horizonGlow = archRevSmoothstep( 0.0, 0.35, abs( Rw.y - 0.06 ) ) * horizAlign;
     skyRefl += uSunColor * ( horizonGlow * 0.42 * daySunWeight );
 
-    // Reflected sky clouds on PC tier (skipped on Quest 3S fast tier for mobile GPU speed!)
-    if ( uQualityTier > 0.5 && Rw.y > 0.01 ) {
-      vec2 cloudUv = Rw.xz / ( Rw.y + 0.24 ) * 0.85 + vec2( uTime * 0.004, -uTime * 0.002 );
-      float cMask = smoothstep( 0.44, 0.76, archFbm2( cloudUv ) ) * smoothstep( 0.01, 0.22, Rw.y );
+    // Synchronized reflected Atlantic clouds on PC tier (skipped on Quest 3S fast tier for mobile GPU speed!)
+    if ( uQualityTier > 0.5 && Rw.y > 0.01 && uCloudCoverage > 0.02 ) {
+      vec2 cloudUv = Rw.xz / ( Rw.y + 0.24 ) * 0.85 - uCloudWindOffset * 0.45;
+      float cThresh = mix( 0.74, 0.26, clamp( uCloudCoverage, 0.0, 1.0 ) );
+      float cMask = smoothstep( cThresh - 0.14, cThresh + 0.18, archFbm2( cloudUv ) ) * smoothstep( 0.01, 0.22, Rw.y );
       vec3 cloudRefl = mix( uSunColor * 0.95, uSkyHorizonColor * 1.14, 0.45 ) * ( 1.0 - uNightEmissive * 0.74 );
       skyRefl = mix( skyRefl, cloudRefl, cMask * 0.42 );
     }
@@ -3541,7 +3673,7 @@ float archGlassMask = 0.0;
     );
     skyRefl = mix( skyRefl, urbanBounce, downMask );
 
-    // Direct solar mirror glare during midday/golden hour + subtle moonlight glint at night (NaN-free!)
+    // Direct solar mirror glare (modulated by drifting cloud shadows) + subtle moonlight glint at night (NaN-free!)
     float rDotSun = max( dot( Rw, uSunDir ), 0.0 );
     float sunBroad = 0.0;
     float sunSharp = 0.0;
@@ -3556,12 +3688,24 @@ float archGlassMask = 0.0;
       sunSharp = r32 * r16 * r4 * 0.92;
       moonGlint = r32 * r4 * 0.15 * uNightEmissive;
     }
-    vec3 sunGlare = uSunColor * ( ( sunBroad + sunSharp ) * daySunWeight + moonGlint );
+    vec3 sunGlare = uSunColor * ( ( sunBroad + sunSharp ) * daySunWeight * archCloudSunMul + moonGlint );
 
     // Upper towers mirror open blazing sky; deep street canyons attenuate overhead sky glare organically
     float canyonGlassRefl = mix( 0.62, 1.0, archCanyonT );
     float reflDayScale = mix( 0.80, 0.22, smoothstep( 0.15, 0.85, uNightEmissive ) );
     vec3 glassGlare = ( skyRefl * reflDayScale + sunGlare * 0.62 ) * glassFresnel * uGlassReflectStrength * canyonGlassRefl;
+
+    // Dynamic electric-blue-white storm lightning flash reflection blazing across glass skyscrapers!
+    if ( uLightningFlash > 0.01 ) {
+      float lDirLen = length( uLightningDir );
+      vec3 safeLDir = lDirLen > 1e-5 ? ( uLightningDir / lDirLen ) : vec3( 0.0, 0.7071, 0.7071 );
+      float rDotL = max( dot( Rw, safeLDir ), 0.0 );
+      float l2 = rDotL * rDotL;
+      float l4 = l2 * l2;
+      float l16 = l4 * l4 * l4 * l4;
+      float boltRefl = 0.28 + 0.50 * smoothstep( -0.08, 0.65, Rw.y ) + 1.45 * l4 + 1.65 * l16;
+      glassGlare += vec3( 0.75, 0.88, 1.0 ) * ( uLightningFlash * boltRefl * ( 0.35 + 0.65 * glassFresnel ) * uGlassReflectStrength * canyonGlassRefl );
+    }
 
     // Style 5 (Times Square dark Midtown towers): smooth lower-canyon ambient Broadway neon reflection
     if ( abs( uStyleId - 5.0 ) < 0.25 && uNightEmissive > 0.08 ) {
@@ -3604,7 +3748,7 @@ float archGlassMask = 0.0;
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
 {
-  // Apply World-Space Manhattan Street-Canyon AO, Cool Blue Sky-Shadow Bounce & Upper-Tower Golden Sunlight!
+  // Apply World-Space Manhattan Street-Canyon AO, Cool Blue Sky-Shadow Bounce, Moving Cloud Shadows & Upper-Tower Sunlight!
   // Harmonizes smoothly with baked vertex height-AO in vColor (tileGeometryBuilder.ts) so street canyons
   // stay rich (~0.48 -> 1.0) with zero double-darkening crush!
   float bakedVColLuma = 1.0;
@@ -3618,31 +3762,50 @@ float archGlassMask = 0.0;
   float daySunVis = archRevSmoothstep( 0.42, 0.88, uNightEmissive );
 
   // Lower 0..28m street canyons darken organically (0.48 -> 1.0) with cool blue sky-shadow bounce
+  // Ambient sky bounce stays un-darkened by overhead cloud shadows for natural cool blue shadows!
   vec3 canyonBounceTint = mix( vec3( 0.78, 0.90, 1.14 ), vec3( 1.0 ), archCanyonT );
   reflectedLight.indirectDiffuse *= totalAO * canyonBounceTint;
 
-  // Direct light attenuates gently in deep canyons (crucial on Quest 3S where real-time shadows are off!)
+  // Direct light attenuates gently in deep canyons + drifts organically under overhead Atlantic cloud shadows
   // while upper skyscraper floors open up into blazing golden sunlight
   float directCanyon = mix( mix( 0.66, 0.86, hasBakedAO ), 1.0, archCanyonT ) * mix( 0.86, 1.0, archCorniceAO );
   vec3 upperSunLift = mix( vec3( 1.0 ), max( uSunColor, vec3( 0.86 ) ) * 1.14, archUpperSun * 0.32 * daySunVis );
-  reflectedLight.directDiffuse *= directCanyon * mix( 1.0, 1.16, archUpperSun * daySunVis ) * upperSunLift;
+  reflectedLight.directDiffuse *= directCanyon * mix( 1.0, 1.16, archUpperSun * daySunVis ) * upperSunLift * archCloudSunMul;
+  reflectedLight.directSpecular *= mix( 1.0, archCloudSunMul, 0.85 );
 
   // Specular occlusion keeps deep canyon masonry grounded while glass facades still gleam
   float specOcc = mix( mix( 0.52, 1.0, archCanyonT ) * archCorniceAO, mix( 0.78, 1.0, archCanyonT ), archGlassMask );
   reflectedLight.indirectSpecular *= specOcc;
+
+  // Subtle winter snow crystal sparkle on horizontal building ledges & setbacks
+  if ( archSnowMask > 0.12 ) {
+    reflectedLight.indirectSpecular += archSnowCrystalGlint( vArchWorldPos, vArchWorldNormal, archSnowMask, archCloudSunMul );
+  }
+
+  // Directional sheet-lightning flash bounce on masonry & stone facades during thunderstorms
+  if ( uLightningFlash > 0.01 ) {
+    float lLenB = length( uLightningDir );
+    vec3 safeLDirB = lLenB > 1e-5 ? ( uLightningDir / lLenB ) : vec3( 0.0, 0.7071, 0.7071 );
+    float wNBlen = length( vArchWorldNormal );
+    vec3 wNB = wNBlen > 1e-4 ? ( vArchWorldNormal / wNBlen ) : vec3( 0.0, 1.0, 0.0 );
+    float nDotL = clamp( dot( wNB, safeLDirB ) * 0.65 + 0.35, 0.15, 1.0 );
+    reflectedLight.directDiffuse += diffuseColor.rgb * ( 1.0 - metalnessFactor ) * vec3( 0.75, 0.88, 1.0 ) * ( uLightningFlash * 0.38 * nDotL * totalAO );
+  }
 }
 `
-      );
+      )
+      .replace('#include <fog_fragment>', ARCH_GLSL_HEIGHT_FOG_FRAGMENT);
   };
 }
 
 /**
- * PS5 Photorealistic Wet-Puddle Horizontal Surface Shader (roadAsphalt, sidewalk, roof, parkPlaza)
+ * PS5 Photorealistic Wet-Puddle, Winter Snow & Cloud-Shadow Horizontal Surface Shader (roadAsphalt, sidewalk, roof, parkPlaza)
  * Features:
  *  - Organic 3-octave domain-warped FBM standing water puddles + tire-rut trough pooling on roads
  *  - Sharp roughness drop from 0.86 damp aggregate down to 0.03 mirror water inside puddles
- *  - Crisp analytical Sky / Golden-Hour Sun / Midtown Neon Fresnel reflections inside puddles (PC + Quest 3S!)
- *  - Puddle normal flattening + animated concentric raindrop micro-ripples (PC tier)
+ *  - Crisp analytical Sky / Golden-Hour Sun / Midtown Neon / Lightning Flash Fresnel reflections inside puddles (PC + Quest 3S!)
+ *  - Active rain-driven concentric raindrop micro-ripples across puddles + real-time moving Atlantic cloud shadows
+ *  - Winter snow accumulation with plowed Manhattan tire-rut channels, snowy curb banks, micro-crystal sparkle & street-canyon height-fog
  */
 function attachWetGroundShader(
   material: THREE.MeshStandardMaterial,
@@ -3662,7 +3825,7 @@ function attachWetGroundShader(
     uIsRoadSurface: { value: cfg.isRoadSurface },
   };
 
-  material.customProgramCacheKey = () => 'arch-ground-wet-v3';
+  material.customProgramCacheKey = () => 'arch-ground-wet-v4';
   material.onBeforeCompile = (shader: THREE.WebGLProgramParametersWithUniforms) => {
     bindSharedArchUniforms(shader, shared);
 
@@ -3687,7 +3850,6 @@ function attachWetGroundShader(
         '#include <common>',
         `#include <common>
 ${ARCH_GLSL_SURFACE_HELPERS}
-${ARCH_GLSL_LIGHTING_UNIFORMS}
 uniform float uPuddleStrength;
 uniform float uPuddleScale;
 uniform float uWetDarken;
@@ -3705,32 +3867,61 @@ uniform float uIsRoadSurface;
         `#include <emissivemap_fragment>
 float archPuddleMask = 0.0;
 float archWetDrive = 0.0;
+float archCloudSunMul = 1.0;
+float archSnowMask = 0.0;
+if ( uCloudShadowStrength > 0.005 && uCloudCoverage > 0.005 ) {
+  archCloudSunMul = sampleWorldCloudShadow(
+    vArchWorldPos.xz,
+    uSunDir,
+    uCloudWindOffset,
+    uCloudCoverage,
+    uCloudDensity,
+    uCloudShadowStrength
+  );
+}
 {
   // World-space macro variation eliminates visible tiling along long Manhattan avenues & roofs
   float macro = archFbm2( vArchWorldPos.xz * 0.030 );
   float macroFine = archNoise2D( vArchWorldPos.xz * 0.14 + vec2( 13.7, -9.2 ) );
   diffuseColor.rgb *= mix( 1.0 - uMacroVariation, 1.0 + uMacroVariation, macro * 0.75 + macroFine * 0.25 );
 
-  // Persistent residual NYC street puddles even in Golden Hour/Dawn, expanding into sweeping mirrors in Rain!
-  float wetDrive = max( uWetness, uBasePuddleFloor * 0.30 );
+  float upMask = smoothstep( 0.52, 0.88, vArchWorldNormal.y );
+
+  // Road cross-section lane/rut/curb geometry (shared by standing rainwater puddles & plowed winter snow!)
+  float rutBias = 0.0;
+  float roadTireTrack = 0.0;
+  float roadCurbBank = 0.0;
+  float roadCenterRidge = 0.0;
+  #ifdef USE_MAP
+  if ( uIsRoadSurface > 0.5 ) {
+    float uRoad = fract( vMapUv.x );
+    float rutA = archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.19 ) ) + archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.37 ) );
+    float rutB = archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.63 ) ) + archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.81 ) );
+    rutBias = min( 1.0, rutA + rutB ) * 0.10;
+    roadTireTrack = clamp(
+      archRevSmoothstep( 0.02, 0.105, abs( uRoad - 0.19 ) ) +
+      archRevSmoothstep( 0.02, 0.105, abs( uRoad - 0.37 ) ) +
+      archRevSmoothstep( 0.02, 0.105, abs( uRoad - 0.63 ) ) +
+      archRevSmoothstep( 0.02, 0.105, abs( uRoad - 0.81 ) ),
+      0.0, 1.0
+    );
+    float curbDist = min( uRoad, 1.0 - uRoad );
+    roadCurbBank = archRevSmoothstep( 0.04, 0.18, curbDist );
+    roadCenterRidge = archRevSmoothstep( 0.012, 0.075, abs( uRoad - 0.50 ) ) * 0.55;
+  }
+  #endif
+
+  // Active rain immediately drives concentric puddle ripples and sweeping wet mirrors!
+  float rainRippleDrive = max( uRainIntensity, smoothstep( 0.45, 0.90, uWetness ) * 0.65 );
+  float wetDrive = max( uWetness, max( uRainIntensity * 0.85, uBasePuddleFloor * 0.30 ) );
+  if ( uSnowCover > 0.05 && uIsRoadSurface > 0.5 ) {
+    wetDrive = max( wetDrive, uSnowCover * 0.55 * roadTireTrack );
+  }
   archWetDrive = wetDrive;
 
   if ( wetDrive > 0.005 ) {
-    float upMask = smoothstep( 0.55, 0.92, vArchWorldNormal.y );
-
     // Organic multi-scale domain-warped FBM puddle mask
     float pNoise = archPuddleFbm( vArchWorldPos.xz * uPuddleScale );
-
-    // On Manhattan asphalt roads, water pools naturally inside twin wheel ruts & curb gutters!
-    float rutBias = 0.0;
-    #ifdef USE_MAP
-    if ( uIsRoadSurface > 0.5 ) {
-      float uRoad = fract( vMapUv.x );
-      float rutA = archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.19 ) ) + archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.37 ) );
-      float rutB = archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.63 ) ) + archRevSmoothstep( 0.0, 0.09, abs( uRoad - 0.81 ) );
-      rutBias = min( 1.0, rutA + rutB ) * 0.10;
-    }
-    #endif
     float pField = pNoise + rutBias;
 
     // Razor-crisp puddle shoreline + surrounding damp porous capillary halo
@@ -3743,13 +3934,17 @@ float archWetDrive = 0.0;
     archPuddleMask = puddle;
 
     // Porous wet absorption darkens damp asphalt rings & standing water realistically
-    float generalWet = uWetness * ( 0.62 + 0.38 * macro );
+    float surfaceWet = max( uWetness, uRainIntensity * 0.80 );
+    float generalWet = surfaceWet * ( 0.62 + 0.38 * macro );
     float dampZone = max( generalWet, puddleHalo * 0.85 );
+    if ( uSnowCover > 0.05 && uIsRoadSurface > 0.5 ) {
+      dampZone = max( dampZone, uSnowCover * 0.72 * roadTireTrack );
+    }
     float darkenAmt = clamp( dampZone * uWetDarken * ( 0.68 + 0.32 * puddle ), 0.0, 0.64 );
     diffuseColor.rgb *= ( 1.0 - darkenAmt );
 
     // Damp asphalt stays tactile rough (~0.62..0.86 outside puddles), dropping sharply to 0.03 mirror inside puddles!
-    float dampRough = mix( roughnessFactor, max( uMinWetRoughness, roughnessFactor * mix( 0.88, 0.44, uWetness ) ), dampZone );
+    float dampRough = mix( roughnessFactor, max( uMinWetRoughness, roughnessFactor * mix( 0.88, 0.44, surfaceWet ) ), dampZone );
     roughnessFactor = mix( dampRough, uPuddleRoughness, puddle );
 
     // Standing water flattens rough aggregate normals into razor-flat mirror pools (guarded normalize)
@@ -3757,20 +3952,36 @@ float archWetDrive = 0.0;
     float pNormLen = length( pNormMix );
     normal = pNormLen > 1e-4 ? ( pNormMix / pNormLen ) : nonPerturbedNormal;
 
-    // Subtle animated concentric raindrop micro-ripples on nearby rain puddles (PC tier)
+    // Animated concentric raindrop micro-ripples driven by active rainfall & high wetness (PC 2-layer / Quest 3S fast near 1-layer)
     #if defined( USE_NORMALMAP_TANGENTSPACE )
-    if ( uQualityTier > 0.5 && puddle > 0.08 && uWetness > 0.28 && uRippleStrength > 0.01 ) {
+    if ( puddle > 0.08 && rainRippleDrive > 0.02 && uRippleStrength > 0.01 ) {
       float viewDist = length( vViewPosition );
-      float ripLod = archRevSmoothstep( 12.0, 56.0, viewDist ) * smoothstep( 0.28, 0.82, uWetness );
+      float ripNear = mix( 8.0, 16.0, uQualityTier );
+      float ripFar = mix( 32.0, 68.0, uQualityTier );
+      float ripLod = archRevSmoothstep( ripNear, ripFar, viewDist ) * rainRippleDrive;
       if ( ripLod > 0.01 ) {
-        vec2 rp = vArchWorldPos.xz * 1.45;
-        vec2 cell = floor( rp );
-        vec2 f = fract( rp ) - 0.5;
-        float tSeed = archHash21( cell );
-        float cycle = fract( uTime * 1.35 + tSeed );
-        float dist = length( f );
-        float ring = sin( ( dist - cycle * 0.48 ) * 48.0 ) * exp( -dist * 7.0 ) * ( 1.0 - cycle );
-        vec2 grad = ( dist > 0.005 ? f / max( dist, 0.005 ) : vec2( 0.0 ) ) * ring * puddle * ripLod * uRippleStrength;
+        float ripSpeed = 1.25 + 0.65 * clamp( uRainIntensity, 0.0, 1.0 );
+        vec2 rp1 = vArchWorldPos.xz * 1.45;
+        vec2 cell1 = floor( rp1 );
+        vec2 f1 = fract( rp1 ) - 0.5;
+        float tSeed1 = archHash21( cell1 );
+        float cycle1 = fract( uTime * ripSpeed + tSeed1 );
+        float dist1 = length( f1 );
+        float ring1 = sin( ( dist1 - cycle1 * 0.48 ) * 48.0 ) * exp( -dist1 * 7.0 ) * ( 1.0 - cycle1 );
+        vec2 grad = ( dist1 > 0.005 ? f1 / max( dist1, 0.005 ) : vec2( 0.0 ) ) * ring1;
+
+        if ( uQualityTier > 0.5 ) {
+          vec2 rp2 = vArchWorldPos.xz * 1.92 + vec2( 3.7, 5.1 );
+          vec2 cell2 = floor( rp2 );
+          vec2 f2 = fract( rp2 ) - 0.5;
+          float tSeed2 = archHash21( cell2 + vec2( 19.1, 7.3 ) );
+          float cycle2 = fract( uTime * ( ripSpeed * 1.18 ) + tSeed2 );
+          float dist2 = length( f2 );
+          float ring2 = sin( ( dist2 - cycle2 * 0.46 ) * 52.0 ) * exp( -dist2 * 7.5 ) * ( 1.0 - cycle2 );
+          grad += ( dist2 > 0.005 ? f2 / max( dist2, 0.005 ) : vec2( 0.0 ) ) * ring2 * 0.72;
+        }
+
+        grad *= puddle * ripLod * uRippleStrength * ( 1.0 + 0.35 * clamp( uRainIntensity, 0.0, 1.0 ) );
         vec3 ripNorm = normal + tbn[0] * grad.x + tbn[1] * grad.y;
         float ripNormLen = length( ripNorm );
         normal = ripNormLen > 1e-4 ? ( ripNorm / ripNormLen ) : normal;
@@ -3778,72 +3989,135 @@ float archWetDrive = 0.0;
     }
     #endif
   }
+
+  // Winter snow dusting & accumulation (plowed dark wet tire channels on roads; organic drifts on roofs, sidewalks & plazas)
+  if ( uSnowCover > 0.005 ) {
+    float snowMacro = archFbm2( vArchWorldPos.xz * 0.045 + vec2( 7.3, -14.2 ) );
+    float snowDetail = archNoise2D( vArchWorldPos.xz * 0.22 + vec2( -19.4, 28.1 ) );
+    float snowField = snowMacro * 0.70 + snowDetail * 0.30;
+    float snowMask = 0.0;
+
+    if ( uIsRoadSurface > 0.5 ) {
+      float curbAndMedian = clamp( roadCurbBank * 0.92 + roadCenterRidge, 0.0, 1.0 );
+      float plowedTrackClear = roadTireTrack * ( 0.86 - 0.24 * uSnowCover );
+      float roadSnowSignal = snowField + curbAndMedian * 0.38 - plowedTrackClear * 0.58;
+      float roadThresh = mix( 0.88, 0.24, uSnowCover );
+      snowMask = smoothstep( roadThresh - 0.14, roadThresh + 0.14, roadSnowSignal )
+        * smoothstep( 0.0, 0.18, uSnowCover ) * upMask;
+    } else {
+      float snowThresh = mix( 0.86, 0.06, uSnowCover );
+      snowMask = smoothstep( snowThresh - 0.14, snowThresh + 0.14, snowField )
+        * smoothstep( 0.0, 0.18, uSnowCover ) * upMask;
+    }
+
+    if ( snowMask > 0.005 ) {
+      vec3 snowAlbedo = mix( vec3( 0.80, 0.86, 0.94 ), vec3( 0.89, 0.92, 0.97 ), smoothstep( 0.25, 0.80, snowMacro ) );
+      snowAlbedo = mix( snowAlbedo, vec3( 0.86, 0.90, 0.96 ), 0.5 );
+      diffuseColor.rgb = mix( diffuseColor.rgb, snowAlbedo, snowMask * 0.94 );
+      roughnessFactor = mix( roughnessFactor, 0.58, snowMask );
+      metalnessFactor = mix( metalnessFactor, 0.0, snowMask );
+      vec3 sNormMix = mix( normal, nonPerturbedNormal, snowMask * 0.72 );
+      float sNormLen = length( sNormMix );
+      normal = sNormLen > 1e-4 ? ( sNormMix / sNormLen ) : nonPerturbedNormal;
+      archPuddleMask *= ( 1.0 - snowMask * 0.92 );
+      archSnowMask = snowMask;
+    }
+  }
 }
 `
       )
       .replace(
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
-if ( archPuddleMask > 0.01 && uPuddleFresnelBoost > 0.01 ) {
-  // Analytical Sky / Golden-Hour Sun / Midtown Neon Fresnel mirror reflection inside asphalt puddles!
-  vec3 toCamP = uCameraPos - vArchWorldPos;
-  float toCamPLen = length( toCamP );
-  vec3 Vp = toCamPLen > 1e-4 ? ( toCamP / toCamPLen ) : vec3( 0.0, 1.0, 0.0 );
-  float flatNLen = length( vArchWorldNormal );
-  vec3 flatN = flatNLen > 1e-4 ? ( vArchWorldNormal / flatNLen ) : vec3( 0.0, 1.0, 0.0 );
-  float ndvP = clamp( dot( flatN, Vp ), 0.0, 1.0 );
-  float omNdv = max( 0.0, 1.0 - ndvP );
-  float om2 = omNdv * omNdv;
-  float puddleF = 0.03 + 0.97 * ( om2 * om2 * omNdv );
+{
+  // Real-time moving volumetric Atlantic cloud shadows sweeping across roads, sidewalks, rooftops & plazas
+  reflectedLight.directDiffuse *= archCloudSunMul;
+  reflectedLight.directSpecular *= mix( 1.0, archCloudSunMul, 0.85 );
 
-  vec3 Rp = reflect( -Vp, flatN );
-  float skyH = sqrt( max( 0.0, clamp( Rp.y, 0.0, 1.0 ) ) );
-  vec3 pSkyZenith = uSkyAmbientColor * mix( vec3( 0.36, 0.56, 0.96 ), vec3( 0.16, 0.26, 0.54 ), uNightEmissive );
-  vec3 pSkyHorizon = uSkyHorizonColor * mix( 0.98, 0.38, uNightEmissive );
-  vec3 puddleRefl = mix( pSkyHorizon, pSkyZenith, skyH );
+  if ( archPuddleMask > 0.01 && uPuddleFresnelBoost > 0.01 ) {
+    // Analytical Sky / Golden-Hour Sun / Midtown Neon / Storm Lightning Fresnel mirror reflection inside asphalt puddles!
+    vec3 toCamP = uCameraPos - vArchWorldPos;
+    float toCamPLen = length( toCamP );
+    vec3 Vp = toCamPLen > 1e-4 ? ( toCamP / toCamPLen ) : vec3( 0.0, 1.0, 0.0 );
+    float flatNLen = length( vArchWorldNormal );
+    vec3 flatN = flatNLen > 1e-4 ? ( vArchWorldNormal / flatNLen ) : vec3( 0.0, 1.0, 0.0 );
+    float ndvP = clamp( dot( flatN, Vp ), 0.0, 1.0 );
+    float omNdv = max( 0.0, 1.0 - ndvP );
+    float om2 = omNdv * omNdv;
+    float puddleF = 0.03 + 0.97 * ( om2 * om2 * omNdv );
 
-  // Crisp direct solar / golden-hour specular ribbon across wet street mirrors (NaN-free polynomial pow)
-  float daySunW = archRevSmoothstep( 0.38, 0.85, uNightEmissive );
-  float rSunP = max( dot( Rp, uSunDir ), 0.0 );
-  float pSunSpec = 0.0;
-  if ( rSunP > 1e-3 ) {
-    float s2 = rSunP * rSunP;
-    float s4 = s2 * s2;
-    float s8 = s4 * s4;
-    float s16 = s8 * s8;
-    float s32 = s16 * s16;
-    pSunSpec = ( s8 * 0.28 + s32 * s16 * 1.15 ) * daySunW;
+    vec3 Rp = reflect( -Vp, flatN );
+    float skyH = sqrt( max( 0.0, clamp( Rp.y, 0.0, 1.0 ) ) );
+    vec3 pSkyZenith = uSkyAmbientColor * mix( vec3( 0.36, 0.56, 0.96 ), vec3( 0.16, 0.26, 0.54 ), uNightEmissive );
+    vec3 pSkyHorizon = uSkyHorizonColor * mix( 0.98, 0.38, uNightEmissive );
+    vec3 puddleRefl = mix( pSkyHorizon, pSkyZenith, skyH );
+
+    // Crisp direct solar / golden-hour specular ribbon across wet street mirrors (modulated by moving cloud shadows)
+    float daySunW = archRevSmoothstep( 0.38, 0.85, uNightEmissive );
+    float rSunP = max( dot( Rp, uSunDir ), 0.0 );
+    float pSunSpec = 0.0;
+    if ( rSunP > 1e-3 ) {
+      float s2 = rSunP * rSunP;
+      float s4 = s2 * s2;
+      float s8 = s4 * s4;
+      float s16 = s8 * s8;
+      float s32 = s16 * s16;
+      pSunSpec = ( s8 * 0.28 + s32 * s16 * 1.15 ) * daySunW * archCloudSunMul;
+    }
+    puddleRefl += uSunColor * pSunSpec;
+
+    // Electric-blue-white storm lightning flash reflection blazing across wet Manhattan puddles!
+    if ( uLightningFlash > 0.01 ) {
+      float lDirLenP = length( uLightningDir );
+      vec3 safeLDirP = lDirLenP > 1e-5 ? ( uLightningDir / lDirLenP ) : vec3( 0.0, 0.7071, 0.7071 );
+      float rDotLP = max( dot( Rp, safeLDirP ), 0.0 );
+      float lp2 = rDotLP * rDotLP;
+      float lp4 = lp2 * lp2;
+      float lp16 = lp4 * lp4 * lp4 * lp4;
+      float puddleBolt = 0.38 + 1.35 * lp4 + 1.90 * lp16;
+      puddleRefl += vec3( 0.75, 0.88, 1.0 ) * ( uLightningFlash * puddleBolt );
+    }
+
+    // Manhattan streetlamp amber + Midtown cyan/magenta neon reflections shimmering in night/dusk puddles!
+    if ( uNightEmissive > 0.08 ) {
+      float nBand1 = archNoise2D( vArchWorldPos.xz * 0.075 + vec2( Rp.x * 1.2, Rp.z * 1.2 ) );
+      float nBand2 = archNoise2D( vArchWorldPos.xz * 0.13 + vec2( 17.4, -11.8 ) );
+      vec3 lampGold = vec3( 1.0, 0.68, 0.30 ) * smoothstep( 0.42, 0.86, nBand1 );
+      vec3 neonAccent = mix( vec3( 0.20, 0.74, 1.0 ), vec3( 0.96, 0.28, 0.58 ), step( 0.52, nBand2 ) );
+      float neonMask = smoothstep( 0.54, 0.88, nBand2 ) * ( uIsRoadSurface > 0.5 ? 1.0 : 0.45 );
+      puddleRefl += ( lampGold * 0.42 + neonAccent * ( 0.36 * neonMask ) ) * uNightEmissive;
+    }
+
+    // Distance fade prevents grazing far-horizon aliasing while keeping near/mid streets razor-crisp
+    float pDist = length( vViewPosition );
+    float distAtten = archRevSmoothstep( 120.0, 420.0, pDist );
+    reflectedLight.indirectSpecular += puddleRefl * ( archPuddleMask * puddleF * uPuddleFresnelBoost * ( 0.35 + 0.65 * distAtten ) );
   }
-  puddleRefl += uSunColor * pSunSpec;
 
-  // Manhattan streetlamp amber + Midtown cyan/magenta neon reflections shimmering in night/dusk puddles!
-  if ( uNightEmissive > 0.08 ) {
-    float nBand1 = archNoise2D( vArchWorldPos.xz * 0.075 + vec2( Rp.x * 1.2, Rp.z * 1.2 ) );
-    float nBand2 = archNoise2D( vArchWorldPos.xz * 0.13 + vec2( 17.4, -11.8 ) );
-    vec3 lampGold = vec3( 1.0, 0.68, 0.30 ) * smoothstep( 0.42, 0.86, nBand1 );
-    vec3 neonAccent = mix( vec3( 0.20, 0.74, 1.0 ), vec3( 0.96, 0.28, 0.58 ), step( 0.52, nBand2 ) );
-    float neonMask = smoothstep( 0.54, 0.88, nBand2 ) * ( uIsRoadSurface > 0.5 ? 1.0 : 0.45 );
-    puddleRefl += ( lampGold * 0.42 + neonAccent * ( 0.36 * neonMask ) ) * uNightEmissive;
+  // Subtle snow micro-crystal sparkle on winter rooftops, sidewalks, plazas & snowy curbs
+  if ( archSnowMask > 0.12 ) {
+    reflectedLight.indirectSpecular += archSnowCrystalGlint( vArchWorldPos, vArchWorldNormal, archSnowMask, archCloudSunMul );
   }
 
-  // Distance fade prevents grazing far-horizon aliasing while keeping near/mid streets razor-crisp
-  float pDist = length( vViewPosition );
-  float distAtten = archRevSmoothstep( 120.0, 420.0, pDist );
-  reflectedLight.indirectSpecular += puddleRefl * ( archPuddleMask * puddleF * uPuddleFresnelBoost * ( 0.35 + 0.65 * distAtten ) );
+  // Subtle overhead storm lightning flash diffuse bounce on damp surfaces
+  if ( uLightningFlash > 0.01 ) {
+    reflectedLight.directDiffuse += diffuseColor.rgb * ( 1.0 - metalnessFactor ) * vec3( 0.75, 0.88, 1.0 ) * ( uLightningFlash * 0.30 );
+  }
 }
 `
-      );
+      )
+      .replace('#include <fog_fragment>', ARCH_GLSL_HEIGHT_FOG_FRAGMENT);
   };
 }
 
 /**
- * Natural Photographic Central Park Meadow Biome, Dappled Canopy Shade & Dew Shader (parkGrass)
+ * Natural Photographic Central Park Meadow Biome, Moving Cloud Shadows, Winter Snow & Dew Shader (parkGrass)
  */
 function attachParkGrassShader(
   material: THREE.MeshStandardMaterial,
   shared: SharedArchUniforms
 ): void {
-  material.customProgramCacheKey = () => 'arch-grass-v3';
+  material.customProgramCacheKey = () => 'arch-grass-v4';
   material.onBeforeCompile = (shader: THREE.WebGLProgramParametersWithUniforms) => {
     bindSharedArchUniforms(shader, shared);
 
@@ -3857,6 +4131,18 @@ function attachParkGrassShader(
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
+float archCloudSunMul = 1.0;
+float archSnowMask = 0.0;
+if ( uCloudShadowStrength > 0.005 && uCloudCoverage > 0.005 ) {
+  archCloudSunMul = sampleWorldCloudShadow(
+    vArchWorldPos.xz,
+    uSunDir,
+    uCloudWindOffset,
+    uCloudCoverage,
+    uCloudDensity,
+    uCloudShadowStrength
+  );
+}
 {
   // Multi-scale photographic Central Park meadow biome (muted natural olive-emerald, dry clover/soil & canopy shade!)
   float broad = smoothstep( 0.22, 0.80, archFbm2( vArchWorldPos.xz * 0.0078 ) );
@@ -3884,14 +4170,63 @@ function attachParkGrassShader(
     diffuseColor.rgb *= mix( 1.0, 0.74, uWetness );
     roughnessFactor = mix( roughnessFactor, 0.58, uWetness );
   }
+
+  // Winter snow drifts & frosty meadow cover across Central Park Great Lawn & Sheep Meadow
+  if ( uSnowCover > 0.005 ) {
+    float upMask = smoothstep( 0.52, 0.88, vArchWorldNormal.y );
+    float snowDrift = archFbm2( vArchWorldPos.xz * 0.032 + vec2( 11.4, -23.7 ) );
+    float snowPatch = archNoise2D( vArchWorldPos.xz * 0.16 + vec2( -8.2, 19.5 ) );
+    float snowField = snowDrift * 0.72 + snowPatch * 0.28;
+    float snowThresh = mix( 0.84, 0.04, uSnowCover );
+    float snowMask = smoothstep( snowThresh - 0.15, snowThresh + 0.15, snowField )
+      * smoothstep( 0.0, 0.16, uSnowCover ) * upMask;
+
+    float frostMask = smoothstep( 0.02, 0.35, uSnowCover ) * ( 1.0 - snowMask ) * upMask;
+    diffuseColor.rgb = mix(
+      diffuseColor.rgb,
+      diffuseColor.rgb * vec3( 0.82, 0.88, 0.96 ) + vec3( 0.06, 0.08, 0.10 ),
+      frostMask * 0.45
+    );
+
+    if ( snowMask > 0.005 ) {
+      vec3 snowAlbedo = mix( vec3( 0.81, 0.86, 0.94 ), vec3( 0.88, 0.92, 0.97 ), smoothstep( 0.25, 0.78, snowDrift ) );
+      snowAlbedo = mix( snowAlbedo, vec3( 0.86, 0.90, 0.96 ), 0.5 );
+      diffuseColor.rgb = mix( diffuseColor.rgb, snowAlbedo, snowMask * 0.96 );
+      roughnessFactor = mix( roughnessFactor, 0.58, snowMask );
+      metalnessFactor = mix( metalnessFactor, 0.0, snowMask );
+      vec3 sNormMix = mix( normal, nonPerturbedNormal, snowMask * 0.75 );
+      float sNormLen = length( sNormMix );
+      normal = sNormLen > 1e-4 ? ( sNormMix / sNormLen ) : nonPerturbedNormal;
+      archSnowMask = snowMask;
+    }
+  }
 }
 `
-      );
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+{
+  // Moving Atlantic volumetric cloud shadows sweeping organically across Central Park meadows
+  reflectedLight.directDiffuse *= archCloudSunMul;
+  reflectedLight.directSpecular *= mix( 1.0, archCloudSunMul, 0.85 );
+
+  if ( archSnowMask > 0.12 ) {
+    reflectedLight.indirectSpecular += archSnowCrystalGlint( vArchWorldPos, vArchWorldNormal, archSnowMask, archCloudSunMul );
+  }
+
+  if ( uLightningFlash > 0.01 ) {
+    reflectedLight.directDiffuse += diffuseColor.rgb * vec3( 0.75, 0.88, 1.0 ) * ( uLightningFlash * 0.28 );
+  }
+}
+`
+      )
+      .replace('#include <fog_fragment>', ARCH_GLSL_HEIGHT_FOG_FRAGMENT);
   };
 }
 
 /**
- * Architectural Spire Brushed Metal Wetness Shader (spireMetal)
+ * Architectural Spire Brushed Metal Wetness, Cloud Shadow, Snow & Storm Lightning Shader (spireMetal)
  */
 function attachSpireMetalShader(
   material: THREE.MeshStandardMaterial,
@@ -3899,23 +4234,84 @@ function attachSpireMetalShader(
 ): void {
   material.vertexColors = true;
   (material as MaterialWithDefaultAttrs).defaultAttributeValues = { color: [1, 1, 1] };
-  material.customProgramCacheKey = () => 'arch-metal-wet-v3';
+  material.customProgramCacheKey = () => 'arch-metal-wet-v4';
   material.onBeforeCompile = (shader: THREE.WebGLProgramParametersWithUniforms) => {
     bindSharedArchUniforms(shader, shared);
 
-    shader.vertexShader = shader.vertexShader.replace('#include <color_vertex>', SAFE_COLOR_VERT_BODY);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', WORLD_POS_VERT_DECL)
+      .replace('#include <color_vertex>', SAFE_COLOR_VERT_BODY)
+      .replace('#include <worldpos_vertex>', WORLD_POS_VERT_BODY);
+
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uWetness;\n')
+      .replace('#include <common>', `#include <common>\n${ARCH_GLSL_SURFACE_HELPERS}`)
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
+float archCloudSunMul = 1.0;
+float archSnowMask = 0.0;
+if ( uCloudShadowStrength > 0.005 && uCloudCoverage > 0.005 ) {
+  archCloudSunMul = sampleWorldCloudShadow(
+    vArchWorldPos.xz,
+    uSunDir,
+    uCloudWindOffset,
+    uCloudCoverage,
+    uCloudDensity,
+    uCloudShadowStrength
+  );
+}
 {
   if ( uWetness > 0.005 ) {
     roughnessFactor = mix( roughnessFactor, max( 0.08, roughnessFactor * 0.52 ), uWetness );
   }
+
+  if ( uSnowCover > 0.005 ) {
+    float upMask = smoothstep( 0.52, 0.88, vArchWorldNormal.y );
+    float snowFbm = archFbm2( vArchWorldPos.xz * 0.08 + vec2( vArchWorldPos.y * 0.04, 5.2 ) );
+    float snowThresh = mix( 0.86, 0.14, uSnowCover );
+    float snowMask = smoothstep( snowThresh - 0.14, snowThresh + 0.14, snowFbm )
+      * smoothstep( 0.0, 0.18, uSnowCover ) * upMask;
+    if ( snowMask > 0.005 ) {
+      diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.86, 0.90, 0.96 ), snowMask * 0.92 );
+      roughnessFactor = mix( roughnessFactor, 0.58, snowMask );
+      metalnessFactor = mix( metalnessFactor, 0.0, snowMask );
+      archSnowMask = snowMask;
+    }
+  }
 }
 `
-      );
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+{
+  reflectedLight.directDiffuse *= archCloudSunMul;
+  reflectedLight.directSpecular *= mix( 1.0, archCloudSunMul, 0.85 );
+
+  if ( archSnowMask > 0.12 ) {
+    reflectedLight.indirectSpecular += archSnowCrystalGlint( vArchWorldPos, vArchWorldNormal, archSnowMask, archCloudSunMul );
+  }
+
+  // Crisp electric-blue-white storm lightning glint across brushed architectural spires
+  if ( uLightningFlash > 0.01 ) {
+    vec3 toCamM = uCameraPos - vArchWorldPos;
+    float toCamMLen = length( toCamM );
+    vec3 Vm = toCamMLen > 1e-4 ? ( toCamM / toCamMLen ) : vec3( 0.0, 0.0, 1.0 );
+    float nMLen = length( vArchWorldNormal );
+    vec3 Nm = nMLen > 1e-4 ? ( vArchWorldNormal / nMLen ) : vec3( 0.0, 1.0, 0.0 );
+    vec3 Rm = reflect( -Vm, Nm );
+    float lLenM = length( uLightningDir );
+    vec3 safeLDirM = lLenM > 1e-5 ? ( uLightningDir / lLenM ) : vec3( 0.0, 0.7071, 0.7071 );
+    float rDotLM = max( dot( Rm, safeLDirM ), 0.0 );
+    float lm2 = rDotLM * rDotLM;
+    float lm4 = lm2 * lm2;
+    float lm16 = lm4 * lm4 * lm4 * lm4;
+    reflectedLight.indirectSpecular += vec3( 0.75, 0.88, 1.0 ) * ( uLightningFlash * ( 0.25 + 1.40 * lm4 + 1.80 * lm16 ) * ( 1.0 - archSnowMask * 0.85 ) );
+  }
+}
+`
+      )
+      .replace('#include <fog_fragment>', ARCH_GLSL_HEIGHT_FOG_FRAGMENT);
   };
 }
 
@@ -3942,6 +4338,15 @@ export function createArchitectureMaterials(): ArchitectureMaterialSet {
     uSkyHorizonColor: { value: new THREE.Color(0xd49164) },
     uSkyAmbientColor: { value: new THREE.Color(0x736b8e) },
     uCameraPos: { value: new THREE.Vector3() },
+    uCloudWindOffset: { value: new THREE.Vector2() },
+    uCloudCoverage: { value: 0.48 },
+    uCloudDensity: { value: 0.85 },
+    uCloudShadowStrength: { value: 0.45 },
+    uSnowCover: { value: 0.0 },
+    uFogHeightDensity: { value: 0.0 },
+    uLightningFlash: { value: 0.0 },
+    uLightningDir: { value: new THREE.Vector3(0, 0.7, 0.7).normalize() },
+    uRainIntensity: { value: 0.0 },
   };
 
   // --- Generate all 6 NYC Building Architectural Style Materials (index 0..5) ---
@@ -4309,41 +4714,92 @@ export function createArchitectureMaterials(): ArchitectureMaterialSet {
   function update(lighting: LightingState, time: number, cameraPos: THREE.Vector3): void {
     const targetNight = Math.max(0, Math.min(1, lighting.nightEmissive));
     const targetWet = Math.max(0, Math.min(1, lighting.wetness));
+    const targetSnow = Math.max(0, Math.min(1, lighting.snowCover ?? 0));
+    const targetFogHeight = Math.max(0, Math.min(1.5, lighting.fogHeightDensity ?? 0));
+    const targetRain = Math.max(0, Math.min(1, lighting.rainIntensity ?? 0));
+    const targetCloudCoverage = Math.max(0, Math.min(1, lighting.cloudCoverage ?? 0.48));
+    const targetCloudDensity = Math.max(0, Math.min(2.5, lighting.cloudDensity ?? 0.85));
+    const targetCloudShadow = Math.max(0, Math.min(1, lighting.cloudShadowStrength ?? 0.45));
 
     if (!initialized) {
       sharedUniforms.uNightEmissive.value = targetNight;
       sharedUniforms.uWetness.value = targetWet;
+      sharedUniforms.uSnowCover.value = targetSnow;
+      sharedUniforms.uFogHeightDensity.value = targetFogHeight;
+      sharedUniforms.uRainIntensity.value = targetRain;
+      sharedUniforms.uCloudCoverage.value = targetCloudCoverage;
+      sharedUniforms.uCloudDensity.value = targetCloudDensity;
+      sharedUniforms.uCloudShadowStrength.value = targetCloudShadow;
       initialized = true;
     } else {
       const dt = Math.max(0, Math.min(0.15, time - lastTime));
       if (dt === 0) {
         sharedUniforms.uNightEmissive.value = targetNight;
         sharedUniforms.uWetness.value = targetWet;
+        sharedUniforms.uSnowCover.value = targetSnow;
+        sharedUniforms.uFogHeightDensity.value = targetFogHeight;
+        sharedUniforms.uRainIntensity.value = targetRain;
+        sharedUniforms.uCloudCoverage.value = targetCloudCoverage;
+        sharedUniforms.uCloudDensity.value = targetCloudDensity;
+        sharedUniforms.uCloudShadowStrength.value = targetCloudShadow;
       } else {
         const blend = 1.0 - Math.exp(-dt * 6.0);
         sharedUniforms.uNightEmissive.value +=
           (targetNight - sharedUniforms.uNightEmissive.value) * blend;
         sharedUniforms.uWetness.value += (targetWet - sharedUniforms.uWetness.value) * blend;
+        sharedUniforms.uSnowCover.value += (targetSnow - sharedUniforms.uSnowCover.value) * blend;
+        sharedUniforms.uFogHeightDensity.value +=
+          (targetFogHeight - sharedUniforms.uFogHeightDensity.value) * blend;
+        sharedUniforms.uRainIntensity.value +=
+          (targetRain - sharedUniforms.uRainIntensity.value) * blend;
+        sharedUniforms.uCloudCoverage.value +=
+          (targetCloudCoverage - sharedUniforms.uCloudCoverage.value) * blend;
+        sharedUniforms.uCloudDensity.value +=
+          (targetCloudDensity - sharedUniforms.uCloudDensity.value) * blend;
+        sharedUniforms.uCloudShadowStrength.value +=
+          (targetCloudShadow - sharedUniforms.uCloudShadowStrength.value) * blend;
       }
     }
     lastTime = time;
 
     sharedUniforms.uTime.value = time;
-    sharedUniforms.uSunDir.value.copy(lighting.sunDirection).normalize();
+    if (lighting.sunDirection.lengthSq() > 1e-8) {
+      sharedUniforms.uSunDir.value.copy(lighting.sunDirection).normalize();
+    } else {
+      sharedUniforms.uSunDir.value.set(0, 1, 0);
+    }
     sharedUniforms.uSunColor.value.copy(lighting.sunColor);
     sharedUniforms.uSkyHorizonColor.value.copy(lighting.fogColor);
     sharedUniforms.uSkyAmbientColor.value.copy(lighting.ambientColor);
     sharedUniforms.uCameraPos.value.copy(cameraPos);
 
-    // Boost wet street & supertall glass envMap reflections dynamically during rain
+    if (lighting.cloudWindOffset) {
+      sharedUniforms.uCloudWindOffset.value.copy(lighting.cloudWindOffset);
+    } else {
+      sharedUniforms.uCloudWindOffset.value.set(time * 0.0085, time * 0.0038);
+    }
+
+    // Sub-100ms storm lightning flash updates immediately (never smoothed away)
+    const flash = Math.max(0, Math.min(2.0, lighting.lightningFlash ?? 0));
+    sharedUniforms.uLightningFlash.value = flash;
+    if (lighting.lightningDirection && lighting.lightningDirection.lengthSq() > 1e-8) {
+      sharedUniforms.uLightningDir.value.copy(lighting.lightningDirection).normalize();
+    } else {
+      sharedUniforms.uLightningDir.value.set(0, 0.70710678, 0.70710678);
+    }
+
+    // Boost wet street & supertall glass envMap reflections dynamically during rain & lightning,
+    // while tempering wet ground specular when blanketed under matte winter snow
     const w = sharedUniforms.uWetness.value;
-    roadAsphalt.envMapIntensity = 1.35 + w * 1.20;
-    sidewalk.envMapIntensity = 0.95 + w * 0.78;
-    parkPlaza.envMapIntensity = 0.98 + w * 0.85;
-    roof.envMapIntensity = 0.88 + w * 0.85;
-    matMidCentury.envMapIntensity = 1.75 + w * 0.25;
-    matModernGlass.envMapIntensity = 2.2 + w * 0.28;
-    matTimesSquare.envMapIntensity = 2.05 + w * 0.30;
+    const sn = sharedUniforms.uSnowCover.value;
+    const wetGroundFactor = w * (1.0 - sn * 0.55);
+    roadAsphalt.envMapIntensity = 1.35 + wetGroundFactor * 1.20 + flash * 0.35;
+    sidewalk.envMapIntensity = 0.95 + wetGroundFactor * 0.78;
+    parkPlaza.envMapIntensity = 0.98 + wetGroundFactor * 0.85;
+    roof.envMapIntensity = 0.88 + wetGroundFactor * 0.85;
+    matMidCentury.envMapIntensity = 1.75 + w * 0.25 + flash * 0.28;
+    matModernGlass.envMapIntensity = 2.2 + w * 0.28 + flash * 0.35;
+    matTimesSquare.envMapIntensity = 2.05 + w * 0.30 + flash * 0.32;
   }
 
   function setQualityMode(highParallax: boolean): void {

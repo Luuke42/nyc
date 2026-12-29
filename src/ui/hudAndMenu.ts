@@ -3,6 +3,7 @@ import type {
   HeroPhysicsState,
   PointLaunchTarget,
   TimeOfDayPreset,
+  WeatherPreset,
 } from '../types';
 import type { SpawnPoint } from '../world/worldCoords';
 
@@ -13,15 +14,17 @@ export interface HudCallbacks {
   onSelectCamera: (mode: CameraMode) => void;
   onEnterVR: () => void;
   onSelectTimeOfDay: (preset: TimeOfDayPreset) => void;
+  onSelectWeather?: (weather: WeatherPreset) => void;
   onTeleportLandmark: (spawn: SpawnPoint) => void;
   onToggleMute: () => boolean;
+  onToggleMusic?: () => boolean;
   onToggleVrComfort: () => boolean;
   onToggleMinimap: () => void;
   onSelectQuality?: (tier: 'auto' | 'quest3s-mobile' | 'pc-balanced' | 'pc-ultra') => void;
   onMenuOpenChange?: (open: boolean) => void;
 }
 
-const APP_VERSION = 'v2.0.0';
+const APP_VERSION = 'v2.2.0';
 
 const CAMERA_LABELS: Record<CameraMode, string> = {
   'third-person': '3RD',
@@ -49,6 +52,20 @@ const TIME_PRESETS: ReadonlyArray<{
   { preset: 'midday', title: 'Midday', subtitle: 'Crisp Azure Daylight' },
   { preset: 'neon-rain-night', title: 'Neon Rain Night', subtitle: 'Wet Midtown Reflections' },
   { preset: 'dawn', title: 'Dawn', subtitle: 'Hudson Sunrise Mist' },
+];
+
+const WEATHER_PRESETS: ReadonlyArray<{
+  weather: WeatherPreset;
+  label: string;
+  tooltip: string;
+}> = [
+  { weather: 'clear', label: 'Clear', tooltip: 'Crisp Manhattan sky with light cirrus wisps (Y to cycle)' },
+  { weather: 'partly-cloudy', label: 'Clouds', tooltip: 'Volumetric 3D cumulus & moving street cloud shadows' },
+  { weather: 'overcast', label: 'Overcast', tooltip: 'Moody Atlantic cloud deck with soft diffuse light' },
+  { weather: 'rain', label: 'Rain', tooltip: 'Multi-layered rain, puddles & neon reflections' },
+  { weather: 'thunderstorm', label: 'Storm', tooltip: 'Cumulonimbus anvils, 3D lightning bolts & rolling thunder' },
+  { weather: 'fog', label: 'Fog', tooltip: 'Low-altitude Hudson mist & crepuscular shafts' },
+  { weather: 'snow', label: 'Snow', tooltip: 'Swirling NYC winter snowfall & frosted rooftops' },
 ];
 
 const QUALITY_OPTIONS: ReadonlyArray<{
@@ -146,6 +163,7 @@ const CHEATSHEET_ITEMS: ReadonlyArray<{ action: string; keys: readonly string[] 
   { action: 'Dive-Bomb Boost', keys: ['Ctrl', 'C'] },
   { action: 'Toggle Web-Wings Glide', keys: ['F'] },
   { action: 'Camera Mode / Cycle', keys: ['1-3', 'V'] },
+  { action: 'Cycle Time / Weather', keys: ['T', 'Y'] },
   { action: 'Toggle Minimap', keys: ['M'] },
   { action: 'Pause / Command Menu', keys: ['Tab', 'Esc'] },
 ];
@@ -245,7 +263,7 @@ function createPointReticleSvg(): SVGSVGElement {
   return svg;
 }
 
-function createOptionIconSvg(kind: 'audio' | 'vr-comfort' | 'minimap'): SVGSVGElement {
+function createOptionIconSvg(kind: 'audio' | 'music' | 'vr-comfort' | 'minimap'): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('width', '15');
@@ -266,6 +284,18 @@ function createOptionIconSvg(kind: 'audio' | 'vr-comfort' | 'minimap'): SVGSVGEl
     const p3 = document.createElementNS(ns, 'path');
     p3.setAttribute('d', 'M19.07 4.93a10 10 0 0 1 0 14.14');
     svg.append(p1, p2, p3);
+  } else if (kind === 'music') {
+    const stem = document.createElementNS(ns, 'path');
+    stem.setAttribute('d', 'M9 18V5l12-2v13');
+    const note1 = document.createElementNS(ns, 'circle');
+    note1.setAttribute('cx', '6');
+    note1.setAttribute('cy', '18');
+    note1.setAttribute('r', '3');
+    const note2 = document.createElementNS(ns, 'circle');
+    note2.setAttribute('cx', '18');
+    note2.setAttribute('cy', '16');
+    note2.setAttribute('r', '3');
+    svg.append(stem, note1, note2);
   } else if (kind === 'vr-comfort') {
     const c1 = document.createElementNS(ns, 'circle');
     c1.setAttribute('cx', '12');
@@ -334,6 +364,7 @@ export class HudAndMenu {
   private readonly menuStatusEl: HTMLSpanElement;
   private readonly menuCamCards = new Map<CameraMode, HTMLButtonElement>();
   private readonly menuTodCards = new Map<TimeOfDayPreset, HTMLButtonElement>();
+  private readonly menuWeatherButtons = new Map<WeatherPreset, HTMLButtonElement>();
   private readonly menuQualityButtons = new Map<QualityTierOption, HTMLButtonElement>();
   private readonly qualityActiveBadgeEl: HTMLSpanElement;
   private readonly qualityActiveLabelEl: HTMLSpanElement;
@@ -342,6 +373,8 @@ export class HudAndMenu {
   private readonly menuVrStatusEl: HTMLSpanElement;
   private readonly muteRowBtn: HTMLButtonElement;
   private readonly muteStateEl: HTMLSpanElement;
+  private readonly musicRowBtn: HTMLButtonElement;
+  private readonly musicStateEl: HTMLSpanElement;
   private readonly vrComfortRowBtn: HTMLButtonElement;
   private readonly vrComfortStateEl: HTMLSpanElement;
   private readonly minimapRowBtn: HTMLButtonElement;
@@ -353,6 +386,7 @@ export class HudAndMenu {
   private vrAvailable = false;
   private isPointerLocked = false;
   private audioMuted = false;
+  private musicEnabled = true;
   private vrComfortEnabled = true;
   private minimapEnabled = true;
   private disposed = false;
@@ -367,6 +401,7 @@ export class HudAndMenu {
   private lastDistrict = '';
   private lastCameraMode: CameraMode | null = null;
   private lastTimePreset: TimeOfDayPreset | null = null;
+  private lastWeatherPreset: WeatherPreset | null = null;
   private lastQualityTier: string | null = null;
   private awaitingAutoResolution = false;
   private lastFps = -1;
@@ -678,6 +713,27 @@ export class HudAndMenu {
     }
     todSection.append(todHead, todGrid);
 
+    // -- Left 2b: Volumetric Weather & Clouds Selector --
+    const weatherRow = createEl('div', 'shny-weather-row');
+    weatherRow.setAttribute('role', 'radiogroup');
+    weatherRow.setAttribute('aria-label', 'Weather & Volumetric Clouds');
+    for (const w of WEATHER_PRESETS) {
+      const btn = createEl('button', 'shny-weather-btn', w.label);
+      btn.type = 'button';
+      btn.dataset.weather = w.weather;
+      btn.title = w.tooltip;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', w.weather === 'partly-cloudy' ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        this.lastWeatherPreset = w.weather;
+        this.syncWeatherHighlight(w.weather);
+        this.callbacks.onSelectWeather?.(w.weather);
+      });
+      this.menuWeatherButtons.set(w.weather, btn);
+      weatherRow.append(btn);
+    }
+    todSection.append(weatherRow);
+
     // -- Left 3: Performance Profile Selector --
     const perfSection = createEl('section', 'shny-section');
     const perfHead = createEl('div', 'shny-section-head');
@@ -743,6 +799,20 @@ export class HudAndMenu {
       this.syncToggleVisual(this.muteRowBtn, this.muteStateEl, this.audioMuted, 'Muted', 'Off');
     });
 
+    // Adaptive Music toggle (Calm <-> Swing vertical soundtrack)
+    const musicRow = this.createToggleRow('Adaptive Music', 'music', 'On', true);
+    this.musicRowBtn = musicRow.button;
+    this.musicStateEl = musicRow.stateEl;
+    this.musicRowBtn.title = 'Toggle adaptive Blood Cultures-inspired Calm ↔ Swing soundtrack';
+    this.musicRowBtn.addEventListener('click', () => {
+      if (this.callbacks.onToggleMusic) {
+        this.musicEnabled = Boolean(this.callbacks.onToggleMusic());
+      } else {
+        this.musicEnabled = !this.musicEnabled;
+      }
+      this.syncToggleVisual(this.musicRowBtn, this.musicStateEl, this.musicEnabled, 'On', 'Off');
+    });
+
     // VR Comfort Vignette toggle
     const comfortRow = this.createToggleRow('VR Comfort Vignette', 'vr-comfort', 'On', true);
     this.vrComfortRowBtn = comfortRow.button;
@@ -767,7 +837,7 @@ export class HudAndMenu {
       this.triggerToggleMinimap();
     });
 
-    optList.append(this.muteRowBtn, this.vrComfortRowBtn, this.minimapRowBtn);
+    optList.append(this.muteRowBtn, this.musicRowBtn, this.vrComfortRowBtn, this.minimapRowBtn);
     optSection.append(optHead, optList);
 
     leftCol.append(camSection, todSection, perfSection, optSection);
@@ -838,6 +908,7 @@ export class HudAndMenu {
     this.setVrAvailable(false);
     this.syncCameraHighlight('third-person');
     this.syncTimeHighlight('golden-hour');
+    this.syncWeatherHighlight('partly-cloudy');
     this.syncQualityHighlight('auto', null, 'Auto');
     this.syncPointerLockState();
 
@@ -919,7 +990,8 @@ export class HudAndMenu {
     district: string,
     fps: number,
     loadedTiles: number,
-    qualityTier?: string
+    qualityTier?: string,
+    weatherPreset?: WeatherPreset
   ): void {
     if (this.disposed) return;
 
@@ -957,10 +1029,14 @@ export class HudAndMenu {
       this.syncCameraHighlight(cameraMode);
     }
 
-    // 4. Time-of-day sync in Command Menu
+    // 4. Time-of-day & Weather sync in Command Menu
     if (timePreset !== this.lastTimePreset) {
       this.lastTimePreset = timePreset;
       this.syncTimeHighlight(timePreset);
+    }
+    if (weatherPreset !== undefined && weatherPreset !== this.lastWeatherPreset) {
+      this.lastWeatherPreset = weatherPreset;
+      this.syncWeatherHighlight(weatherPreset);
     }
 
     // 4b. Performance Profile / Quality Tier sync in Command Menu
@@ -1099,7 +1175,7 @@ export class HudAndMenu {
 
   private createToggleRow(
     label: string,
-    iconKind: 'audio' | 'vr-comfort' | 'minimap',
+    iconKind: 'audio' | 'music' | 'vr-comfort' | 'minimap',
     initialStateText: string,
     initialOn: boolean,
     shortcutKey?: string
@@ -1169,6 +1245,14 @@ export class HudAndMenu {
   private syncTimeHighlight(preset: TimeOfDayPreset): void {
     for (const [key, btn] of this.menuTodCards) {
       btn.classList.toggle('is-active', key === preset);
+    }
+  }
+
+  private syncWeatherHighlight(weather: WeatherPreset): void {
+    for (const [key, btn] of this.menuWeatherButtons) {
+      const active = key === weather;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
     }
   }
 

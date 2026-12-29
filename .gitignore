@@ -4,5 +4,6 @@ data-raw/
 qa-output/
 blender_assets/renders/
 *.log
+trailer_*.mp4
 .DS_Store
 Thumbs.db

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { LightingState, TimeOfDayPreset } from '../types';
+import type { LightingState, TimeOfDayPreset, WeatherPreset } from '../types';
+import { CLOUD_SHADOW_GLSL_SNIPPET, resolveCloudParams } from './volumetricClouds';
 
 const WATER_PLANE_SIZE = 48000;
 const WATER_PLANE_SEGMENTS = 96;
@@ -8,9 +9,32 @@ const WATER_NORMAL_MAP_BITS = 9; // 2^9 = 512
 const WATER_NORMAL_MAP_MASK = WATER_NORMAL_MAP_SIZE - 1;
 const WATER_TARGET_RMS_SLOPE = 0.27; // Cox-Munk calibrated per-axis RMS slope at mip 0
 
+// Non-harmonic layer rotation constants matching GLSL ROT_37 (+37 deg) and ROT_N58 (-58 deg)
+const COS_37 = 0.7986355;
+const SIN_37 = 0.601815;
+const COS_N58 = 0.5299193;
+const SIN_N58 = -0.8480481;
+
 // ---------------------------------------------------------------------------
 // Seamless 512x512 Multi-Octave Turbulent FBM + Choppy Wave Normal-Map Synth
 // ---------------------------------------------------------------------------
+
+function clamp01(x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  return x;
+}
+
+function clampRange(x: number, lo: number, hi: number): number {
+  if (x <= lo) return lo;
+  if (x >= hi) return hi;
+  return x;
+}
+
+function wrap01(x: number): number {
+  const r = x % 1;
+  return r < 0 ? r + 1 : r;
+}
 
 function smoothstep01(edge0: number, edge1: number, x: number): number {
   const t = (x - edge0) / (edge1 - edge0);
@@ -523,12 +547,26 @@ interface WaterUniforms {
   uSunDirection: THREE.IUniform<THREE.Vector3>;
   uSunColor: THREE.IUniform<THREE.Color>;
   uSunIntensity: THREE.IUniform<number>;
+  uSunVisibility: THREE.IUniform<number>;
   uAmbientColor: THREE.IUniform<THREE.Color>;
   uFogColor: THREE.IUniform<THREE.Color>;
   uFogDensity: THREE.IUniform<number>;
+  uFogHeightDensity: THREE.IUniform<number>;
   uWetness: THREE.IUniform<number>;
+  uRainIntensity: THREE.IUniform<number>;
+  uSnowCover: THREE.IUniform<number>;
   uNightEmissive: THREE.IUniform<number>;
   uWindStrength: THREE.IUniform<number>;
+  uWhitecapStrength: THREE.IUniform<number>;
+  uWaveScroll12: THREE.IUniform<THREE.Vector4>;
+  uWaveScroll3: THREE.IUniform<THREE.Vector2>;
+  uGustDrift: THREE.IUniform<THREE.Vector2>;
+  uCloudCoverage: THREE.IUniform<number>;
+  uCloudDensity: THREE.IUniform<number>;
+  uCloudShadowStrength: THREE.IUniform<number>;
+  uCloudWindOffset: THREE.IUniform<THREE.Vector2>;
+  uLightningFlash: THREE.IUniform<number>;
+  uLightningDir: THREE.IUniform<THREE.Vector3>;
   uDeepColor: THREE.IUniform<THREE.Color>;
   uShallowColor: THREE.IUniform<THREE.Color>;
   uSkyZenith: THREE.IUniform<THREE.Color>;
@@ -568,12 +606,26 @@ uniform vec3 uCameraPos;
 uniform vec3 uSunDirection;
 uniform vec3 uSunColor;
 uniform float uSunIntensity;
+uniform float uSunVisibility;
 uniform vec3 uAmbientColor;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uFogHeightDensity;
 uniform float uWetness;
+uniform float uRainIntensity;
+uniform float uSnowCover;
 uniform float uNightEmissive;
 uniform float uWindStrength;
+uniform float uWhitecapStrength;
+uniform vec4 uWaveScroll12;
+uniform vec2 uWaveScroll3;
+uniform vec2 uGustDrift;
+uniform float uCloudCoverage;
+uniform float uCloudDensity;
+uniform float uCloudShadowStrength;
+uniform vec2 uCloudWindOffset;
+uniform float uLightningFlash;
+uniform vec3 uLightningDir;
 uniform vec3 uDeepColor;
 uniform vec3 uShallowColor;
 uniform vec3 uSkyZenith;
@@ -588,6 +640,8 @@ uniform vec3 uUrbanGlowColor;
 uniform vec4 uSkyParams; // (mieStrength, cloudCoverage, cloudUnderGlowStrength, urbanGlowStrength)
 
 varying vec3 vWorldPos;
+
+${CLOUD_SHADOW_GLSL_SNIPPET}
 
 // Non-harmonic layer rotation matrices (column-major): +37 deg and -58 deg plus exact transposes
 const mat2 ROT_37 = mat2(0.7986355, 0.6018150, -0.6018150, 0.7986355);
@@ -641,25 +695,31 @@ vec3 blendRNM(vec3 n1, vec3 n2) {
   return r / lenR;
 }
 
-// Concentric raindrop impact rings visible near the water during rain / high wetness
-vec2 evaluateRainRipples(vec2 worldXZ, float t, float fade) {
+// Multi-layer expanding concentric raindrop impact rings driven by live uRainIntensity
+vec2 evaluateRainRipples(vec2 worldXZ, float t, float fade, float intensity) {
   vec2 grad = vec2(0.0);
-  for (int layer = 0; layer < 2; layer++) {
-    float scale = layer == 0 ? 0.62 : 0.96;
+  for (int layer = 0; layer < 3; layer++) {
+    float scale = layer == 0 ? 0.48 : (layer == 1 ? 0.84 : 1.32);
+    float layerGain = layer == 0 ? 0.16 : (layer == 1 ? 0.12 : 0.095 * smoothstep(0.32, 0.88, intensity));
     vec2 p = worldXZ * scale + vec2(float(layer) * 13.7, float(layer) * 29.3);
     vec2 cell = floor(p);
     vec2 local = fract(p);
     vec2 rnd = hash22(cell + float(layer) * 71.0);
-    vec2 center = 0.22 + 0.56 * rnd;
-    float cycleSpeed = 0.85 + 0.45 * hash11(rnd.x * 19.3 + rnd.y * 7.1);
+    // Keep ring center safely inside [0.24..0.76] so maxRadius=0.22 never clips cell edges
+    vec2 center = 0.24 + 0.52 * rnd;
+    float cycleSpeed = 0.92 + 0.52 * hash11(rnd.x * 19.3 + rnd.y * 7.1);
     float age = fract(t * cycleSpeed + rnd.x * 6.2831 + rnd.y * 3.17);
+    // Modulate active droplet cell density smoothly from light drizzle to heavy downpour
+    float dropActive = smoothstep(0.0, 0.22, intensity - rnd.y * 0.58 + 0.06);
     vec2 diff = local - center;
     float dist = length(diff);
     const float maxRadius = 0.22;
     float radialDelta = dist - age * maxRadius;
-    float packet = exp(-radialDelta * radialDelta * 420.0) * (1.0 - age) * smoothstep(0.0, 0.08, age);
-    float ringSlope = cos(radialDelta * 68.0) * packet * smoothstep(maxRadius, 0.04, dist);
-    grad += (diff / max(dist, 0.002)) * ringSlope * (layer == 0 ? 0.14 : 0.10);
+    float packet = exp(-radialDelta * radialDelta * 460.0)
+      * (1.0 - age) * (1.0 - age * 0.35)
+      * smoothstep(0.0, 0.07, age);
+    float ringSlope = cos(radialDelta * 74.0) * packet * smoothstep(maxRadius, 0.035, dist);
+    grad += (diff / max(dist, 0.002)) * (ringSlope * layerGain * dropActive);
   }
   return grad * fade;
 }
@@ -854,22 +914,19 @@ void main() {
   // --- 1. Sample 512x512 Hardware-Mipmapped Seamless Normal Map Across 3 Rotated Layers ---
   // Unconditional fetches guarantee hardware anisotropic trilinear filtering with zero HLSL X4000 warnings!
   // Layer 1: 68m macro harbor swell | Layer 2: 23m @ +37 deg | Layer 3: 6.5m @ -58 deg
-  vec2 scroll1 = fract(vec2(0.0115, 0.0185) * uTime);
-  vec2 scroll2 = fract(vec2(-0.0265, 0.0195) * uTime);
-  vec2 scroll3 = fract(vec2(0.0490, -0.0640) * uTime);
-
-  vec2 uv1 = worldXZ * (1.0 / 68.0) + scroll1;
-  vec2 uv2 = (ROT_37 * worldXZ) * (1.0 / 23.0) + scroll2;
-  vec2 uv3 = (ROT_N58 * worldXZ) * (1.0 / 6.5) + scroll3;
+  // Integrated CPU scroll offsets smoothly respond to live wind speed without phase jumping.
+  vec2 uv1 = worldXZ * (1.0 / 68.0) + uWaveScroll12.xy;
+  vec2 uv2 = (ROT_37 * worldXZ) * (1.0 / 23.0) + uWaveScroll12.zw;
+  vec2 uv3 = (ROT_N58 * worldXZ) * (1.0 / 6.5) + uWaveScroll3;
 
   vec4 s1 = texture2D(uNormalMap, uv1);
   vec4 s2 = texture2D(uNormalMap, uv2);
   vec4 s3 = texture2D(uNormalMap, uv3);
 
-  // --- 2. Drifting Wind-Rippled Dark Patches ("Cat's Paws") Along Manhattan Channel ---
-  vec2 channelDrift = vec2(0.48481, -0.87462) * (uTime * 1.45);
+  // --- 2. Drifting Wind-Rippled Dark Patches ("Cat's Paws") Driven by Live NYC Wind ---
+  vec2 channelDrift = uGustDrift;
   float gustMacro = valueNoise((worldXZ - channelDrift) * 0.0046);
-  float gustDetail = valueNoise((ROT_37 * worldXZ) * 0.0135 + vec2(uTime * 0.06, -uTime * 0.09));
+  float gustDetail = valueNoise((ROT_37 * worldXZ) * 0.0135 + vec2(uTime * 0.06, -uTime * 0.09) - channelDrift * 0.0028);
   float catsPaw = clamp(gustMacro * 0.64 + gustDetail * 0.36, 0.0, 1.0);
   float gustPatch = smoothstep(0.24, 0.82, catsPaw);
 
@@ -882,7 +939,7 @@ void main() {
   float len2 = clamp(length(raw2), 0.20, 1.0);
   float len3 = clamp(length(raw3), 0.20, 1.0);
 
-  // Calibrated multi-scale layer weights modulated by wind & cat's-paw wind gusts
+  // Calibrated multi-scale layer weights modulated by live wind chop & cat's-paw wind gusts
   float w1 = 0.44 * uWindStrength;
   float w2 = 0.58 * uWindStrength * mix(0.80, 1.18, gustPatch);
   float w3 = 0.74 * uWindStrength * mix(0.48, 1.42, gustPatch);
@@ -909,13 +966,13 @@ void main() {
   // Convert RNM tangent-space normal into world-space height gradient (dH/dx, dH/dz)
   vec2 grad = -nTS.xy / max(nTS.z, 0.15);
 
-  // Subtle concentric raindrop impact rings during neon-rain-night / wet weather (close range only)
+  // Real-time expanding concentric raindrop impact rings driven directly by live uRainIntensity
   float grazingDamp = smoothstep(0.015, 0.30, geomNdotV);
-  if (uWetness > 0.25 && monoDist < 115.0) {
-    float rainFade = smoothstep(115.0, 18.0, monoDist)
-      * smoothstep(0.25, 0.78, uWetness)
-      * mix(0.45, 1.0, grazingDamp);
-    grad += evaluateRainRipples(worldXZ, uTime, rainFade);
+  if (uRainIntensity > 0.01 && monoDist < 145.0) {
+    float rainFade = smoothstep(145.0, 16.0, monoDist)
+      * smoothstep(0.01, 0.35, uRainIntensity)
+      * mix(0.42, 1.0, grazingDamp);
+    grad += evaluateRainRipples(worldXZ, uTime, rainFade, uRainIntensity);
   }
 
   // Soft grazing along-view slope bound prevents self-occluded backfaces from clipping R.y at horizon
@@ -940,23 +997,48 @@ void main() {
   float waveHeight = (s1.a - 0.5) * 0.50 + (s2.a - 0.5) * 0.32 + (s3.a - 0.5) * 0.18;
   float crestMask = smoothstep(0.015, 0.23, waveHeight);
 
-  // Effective microfacet roughness combining cat's-paw wind slickness + hardware Toksvig AA variance
-  float baseRoughness = mix(0.019, 0.064, gustPatch) + uWetness * 0.014;
-  float roughness = sqrt(clamp(baseRoughness * baseRoughness + toksvigVar * 1.40, 0.0004, 0.46));
+  // Effective microfacet roughness combining cat's-paw wind slickness, raindrop chatter & Toksvig AA variance
+  float stormRoughBoost = uRainIntensity * 0.022 + uWhitecapStrength * 0.016;
+  float baseRoughness = mix(0.019, 0.064, gustPatch) + uWetness * 0.012 + stormRoughBoost;
+  float roughness = sqrt(clamp(baseRoughness * baseRoughness + toksvigVar * 1.40, 0.0004, 0.48));
   float skyRoughBlur = clamp(roughness * 1.25, 0.0, 1.0) * (1.0 - grazingDamp * 0.72) * 0.48;
 
   // Primary celestial light (sun in golden-hour/midday/dawn, or moon at night)
   vec3 L = uSunDirection;
   float sunHorizonFade = smoothstep(-0.04, 0.08, L.y);
+  float moonBlend = 0.0;
   vec3 specLightColor = uSunColor * uSunIntensity * sunHorizonFade;
 
   if (sunHorizonFade < 0.15 && uNightEmissive > 0.25) {
     vec3 moonDir = normalize(vec3(-0.42, 0.44, -0.79));
-    float moonBlend = (1.0 - sunHorizonFade) * uNightEmissive;
+    moonBlend = (1.0 - sunHorizonFade) * uNightEmissive;
     vec3 mixL = mix(L, moonDir, moonBlend);
     L = mixL / max(length(mixL), 1e-4);
     specLightColor = mix(specLightColor, vec3(0.46, 0.60, 0.88) * 0.48, moonBlend);
     sunHorizonFade = max(sunHorizonFade, moonBlend * 0.85);
+  }
+
+  // Synchronized drifting world-space volumetric cloud shadow bands across Hudson & East River
+  float cloudShadow = 1.0;
+  if (uCloudShadowStrength > 0.005 && uCloudCoverage > 0.008 && uSunDirection.y > -0.02) {
+    cloudShadow = sampleWorldCloudShadow(
+      worldXZ,
+      uSunDirection,
+      uCloudWindOffset,
+      uCloudCoverage,
+      uCloudDensity,
+      uCloudShadowStrength
+    );
+  }
+  float directSunScale = mix(cloudShadow * (0.22 + 0.78 * uSunVisibility), 1.0, moonBlend);
+
+  // Guarded thunderstorm lightning unit direction for sky bounce & specular shimmer
+  vec3 boltLightDir = vec3(0.35, 0.42, -0.84);
+  if (uLightningFlash > 0.005) {
+    float boltLen = length(uLightningDir);
+    vec3 safeBolt = boltLen > 1e-5 ? (uLightningDir / boltLen) : vec3(0.35, 0.42, -0.84);
+    vec3 elevBolt = vec3(safeBolt.x, max(safeBolt.y, 0.14), safeBolt.z);
+    boltLightDir = elevBolt / max(length(elevBolt), 1e-5);
   }
 
   // --- 3. Physical Schlick Fresnel (IOR 1.333 -> F0 = 0.02, integer-multiply power) ---
@@ -974,24 +1056,30 @@ void main() {
     1.0
   );
   vec3 waterAlbedo = mix(uDeepColor, uShallowColor, shallowMix);
+  // Subtle frigid Atlantic winter steel-blue shift under NYC snow conditions
+  waterAlbedo = mix(waterAlbedo, waterAlbedo * vec3(0.84, 0.95, 1.12), uSnowCover * 0.45);
 
   float dayLit = clamp(1.0 - uNightEmissive * 0.88, 0.0, 1.0);
+  float skyShadowDip = mix(0.84, 1.0, cloudShadow);
   vec3 waterIrradiance =
-    uAmbientColor * 0.82 +
-    uSkyZenith * 0.52 +
-    uSunColor * (uSunIntensity * (0.06 + 0.34 * max(L.y, 0.0)) * sunHorizonFade);
+    (uAmbientColor * 0.82 + uSkyZenith * 0.52) * skyShadowDip +
+    uSunColor * (uSunIntensity * (0.06 + 0.34 * max(L.y, 0.0)) * sunHorizonFade * directSunScale);
+  if (uLightningFlash > 0.005) {
+    waterIrradiance += vec3(0.30, 0.48, 0.86) * (uLightningFlash * 0.55);
+  }
   vec3 waterBody = waterAlbedo * waterIrradiance;
 
   // Backlit Atlantic emerald-teal subsurface scattering through choppy wave crests
   vec3 sssRaw = -L + N * 0.45;
   vec3 sssDir = sssRaw / max(length(sssRaw), 1e-4);
-  float sssView = pow(max(0.0, dot(V, sssDir)), 3.2);
+  float sssView = pow(max(dot(V, sssDir), 1e-5), 3.2);
   float sssGrazing = (1.0 - NdotV) * (1.0 - NdotV);
   float sssMask = crestMask * (0.32 + 0.68 * sssGrazing) * dayLit;
   vec3 sssTint = mix(uShallowColor * 2.75, vec3(0.015, 0.088, 0.098), 0.50);
-  waterBody += sssTint * (uSunColor * uSunIntensity * sunHorizonFade) * (sssView * sssMask * 0.62);
+  sssTint = mix(sssTint, vec3(0.022, 0.064, 0.096), uSnowCover * 0.52);
+  waterBody += sssTint * (uSunColor * uSunIntensity * sunHorizonFade * directSunScale) * (sssView * sssMask * 0.62);
 
-  // --- 5. Exact Sunset/Sky Gradient, Volumetric Clouds & Manhattan Skyline Reflection ---
+  // --- 5. Exact Sunset/Sky Gradient, Synchronized Volumetric Clouds & Manhattan Skyline Reflection ---
   vec3 R = reflect(-V, N);
   R.y = max(R.y, 0.002);
   R = R / max(length(R), 1e-4);
@@ -1003,23 +1091,23 @@ void main() {
 
   float elev = clamp(R_sky.y, 0.0, 1.0);
   float oneMinusElev = max(0.0, 1.0 - elev);
-  float horizonFactor = pow(oneMinusElev, 3.2);
-  float midFactor = pow(oneMinusElev, 1.35);
+  float horizonFactor = pow(max(oneMinusElev, 1e-5), 3.2);
+  float midFactor = pow(max(oneMinusElev, 1e-5), 1.35);
 
   vec3 skyCol = mix(uSkyZenith, uSkyMid, smoothstep(0.0, 0.78, midFactor));
   skyCol = mix(skyCol, uSkyHorizon, smoothstep(0.12, 1.0, horizonFactor));
 
-  // Anti-solar Belt of Venus twilight hue band
+  // Anti-solar Belt of Venus twilight hue band (softens automatically under overcast decks)
   float cosTheta = clamp(dot(R_sky, L), -1.0, 1.0);
   float antiSolarMask = (1.0 - smoothstep(-0.85, 0.15, cosTheta)) * exp(-abs(elev - 0.06) * 9.5);
-  skyCol = mix(skyCol, uSkyAntiSolar, antiSolarMask * 0.40 * smoothstep(0.0, 0.22, elev + 0.04));
+  skyCol = mix(skyCol, uSkyAntiSolar, antiSolarMask * 0.40 * smoothstep(0.0, 0.22, elev + 0.04) * (0.25 + 0.75 * uSunVisibility));
 
   // Solar / lunar Mie forward-scattering golden aureole & azimuthal sunset band
   float sunAlign = max(cosTheta, 0.0);
   float sa2 = sunAlign * sunAlign;
   float sa4 = sa2 * sa2;
   float sa8 = sa4 * sa4;
-  float mieGlow = sa4 * 0.22 + sa8 * 0.26 + pow(max(0.0, sunAlign), 48.0) * 0.56;
+  float mieGlow = sa4 * 0.22 + sa8 * 0.26 + pow(max(sunAlign, 1e-5), 48.0) * 0.56;
   float horizonMieBoost = mix(1.0, 2.25, exp(-elev * 6.5));
   skyCol += uSunScatterColor * (mieGlow * horizonMieBoost * uSkyParams.x * 0.25 * sunHorizonFade);
 
@@ -1031,19 +1119,68 @@ void main() {
   float oE2 = oneMinusElev * oneMinusElev;
   float oE6 = oE2 * oE2 * oE2;
   float lowSunBoost = mix(1.45, 0.45, clamp(L.y * 2.2, 0.0, 1.0));
-  float goldenBand = oE6 * pow(max(0.0, azimAlign), 2.4) * lowSunBoost * dayLit;
+  float goldenBand = oE6 * pow(max(azimAlign, 1e-5), 2.4) * lowSunBoost * dayLit * (0.18 + 0.82 * uSunVisibility);
   skyCol += uSunScatterColor * (goldenBand * 0.14);
 
-  // Reflected volumetric sunset / midday cloud deck matching skyAndAtmosphere.ts
-  vec2 cloudUV = (R_sky.xz / (elev + 0.19)) * 0.38 + vec2(uTime * 0.0042, -uTime * 0.0020);
-  float cloudN = valueNoise(cloudUV * 1.9) * 0.62
-    + valueNoise((ROT_37 * cloudUV) * 4.3 + vec2(7.3, 4.1)) * 0.38;
-  float cloudThresh = 1.0 - uSkyParams.y;
-  float cloudDensity = smoothstep(cloudThresh - 0.18, cloudThresh + 0.18, cloudN);
-  float cloudMask = cloudDensity * smoothstep(0.025, 0.22, elev) * (1.0 - elev * 0.45);
-  vec3 cloudCol = mix(uCloudShadowColor, uCloudLitColor, clamp(0.30 + 0.70 * sa2, 0.0, 1.0));
-  cloudCol += uCloudUnderGlowColor * (uSkyParams.z * oneMinusElev * 0.55);
-  skyCol = mix(skyCol, cloudCol, cloudMask * mix(0.44, 0.20, uNightEmissive));
+  // Reflected volumetric cloud deck synchronized 1:1 with volumetricClouds.ts macro weather field
+  float reflCloudMask = 0.0;
+  if (uCloudCoverage > 0.008) {
+    float reflCloudDistKm = min(2.2 / max(elev + 0.055, 0.055), 20.0);
+    vec2 reflCloudKm = worldXZ * 0.001 + R_sky.xz * reflCloudDistKm;
+    vec2 reflCloudUV = reflCloudKm * 0.145 - uCloudWindOffset;
+
+    vec2 reflWarp = vec2(
+      vcsValueNoise2D(reflCloudUV * 0.58 + vec2(3.7, 8.2)),
+      vcsValueNoise2D(reflCloudUV * 0.58 + vec2(11.4, -4.9))
+    ) - 0.5;
+    vec2 reflWarpedUV = reflCloudUV + reflWarp * 0.62;
+    float reflBaseFbm = vcsFbm3(reflWarpedUV);
+    float reflPuff = 1.0 - abs(vcsValueNoise2D(reflWarpedUV * 1.95 - reflWarp * 0.35) * 2.0 - 1.0);
+    float reflMacro = clamp(reflBaseFbm * 0.78 + reflPuff * 0.22, 0.0, 1.0);
+
+    float cloudThresh = mix(0.78, 0.22, clamp(uCloudCoverage, 0.0, 1.0));
+    float rawReflCloud = smoothstep(cloudThresh - 0.14, cloudThresh + 0.16, reflMacro);
+    float reflCloudOptical = 1.0 - exp(-rawReflCloud * max(uCloudDensity, 0.0) * 1.55);
+
+    float overcastWeight = smoothstep(0.46, 0.94, uCloudCoverage);
+    float reflCloudOpacity = mix(
+      mix(0.56, 0.24, uNightEmissive),
+      mix(0.92, 0.76, uNightEmissive),
+      overcastWeight
+    );
+    float cloudHorizonFade = smoothstep(0.018, 0.18, elev);
+    reflCloudMask = reflCloudOptical * cloudHorizonFade * (1.0 - skyRoughBlur * 0.28);
+
+    float cloudLitMix = clamp(
+      (0.24 + 0.60 * sa2 + 0.26 * sa8) * (0.28 + 0.72 * uSunVisibility) * (1.0 - rawReflCloud * 0.34 * overcastWeight),
+      0.0,
+      1.0
+    );
+    vec3 cloudCol = mix(uCloudShadowColor, uCloudLitColor, cloudLitMix);
+    cloudCol += uCloudUnderGlowColor * (uSkyParams.z * oneMinusElev * 0.58);
+
+    // Reflected storm thunderheads ignite internally during thunderstorm lightning strikes
+    if (uLightningFlash > 0.005) {
+      float boltCloudCos = clamp(dot(R_sky, boltLightDir), -1.0, 1.0);
+      float boltCloudGlow = pow(max(boltCloudCos * 0.5 + 0.5, 1e-5), 8.0) * 0.65
+        + pow(max(boltCloudCos, 1e-5), 32.0) * 1.35 + 0.16;
+      vec3 boltCloudTint = mix(vec3(0.42, 0.60, 1.0), vec3(0.92, 0.96, 1.0), clamp(boltCloudCos, 0.0, 1.0));
+      cloudCol += boltCloudTint * (uLightningFlash * boltCloudGlow * (0.45 + 0.55 * rawReflCloud));
+    }
+
+    float cloudAerial = (1.0 - smoothstep(0.02, 0.24, elev)) * 0.62;
+    cloudCol = mix(cloudCol, uSkyHorizon, cloudAerial);
+    skyCol = mix(skyCol, cloudCol, clamp(reflCloudMask * reflCloudOpacity, 0.0, 0.96));
+  }
+
+  // Reflected atmospheric sky flash around active lightning bolt even in cloud gaps
+  if (uLightningFlash > 0.005) {
+    float boltSkyCos = clamp(dot(R_sky, boltLightDir), -1.0, 1.0);
+    float boltHalo = pow(max(boltSkyCos * 0.5 + 0.5, 1e-5), 6.0) * 0.42
+      + pow(max(boltSkyCos, 1e-5), 24.0) * 1.15;
+    vec3 boltSkyTint = mix(vec3(0.38, 0.58, 1.0), vec3(0.94, 0.97, 1.0), clamp(boltSkyCos, 0.0, 1.0));
+    skyCol += boltSkyTint * (uLightningFlash * boltHalo * (1.0 - reflCloudMask * 0.45) * 0.65);
+  }
 
   // Warm golden NYC horizon urban skyglow band
   float urbanBand = exp(-abs(elev - 0.035) * 10.5) * smoothstep(0.0, 0.03, elev);
@@ -1054,13 +1191,14 @@ void main() {
     worldXZ, R, skyCol, fresnel, roughness, uNightEmissive, dayLit, uSunColor, uAmbientColor, uUrbanGlowColor, uTime
   );
 
-  // Subtle cat's-paw wind-rippled darkening (choppy wind patches contrast softly against calm lanes)
+  // Subtle cat's-paw wind-rippled darkening + drifting cloud-shadow reach contrast
   float catsPawShade = mix(1.03, 0.82, gustPatch * smoothstep(0.03, 0.42, geomNdotV));
-  reflectedEnv *= catsPawShade;
+  float reachShadowShade = mix(1.0, mix(0.84, 1.0, cloudShadow), smoothstep(0.04, 0.42, geomNdotV));
+  reflectedEnv *= catsPawShade * reachShadowShade;
 
   vec3 color = mix(waterBody, reflectedEnv, fresnel);
 
-  // --- 6. Razor-Sharp Dual-Lobe GGX Sun / Moon Glitter Path (Organic Facet Sparkles) ---
+  // --- 6. Razor-Sharp Dual-Lobe GGX Sun / Moon Glitter Path (Modulated by Cloud Shadows) ---
   float NdotL = max(dot(N, L), 0.0);
   if (NdotL > 0.0) {
     vec3 halfSum = L + V;
@@ -1083,22 +1221,98 @@ void main() {
 
     float specEnergy = (D_core * Vis_core * 0.92 + D_trail * Vis_trail * 0.25) * F_spec * NdotL;
     specEnergy = min(specEnergy, 13.0);
-    color += specLightColor * specEnergy;
+    // Drifting cloud-shadow bands softly dim direct solar glitter while leaving moonlit water untouched
+    float specCloudAtten = mix(cloudShadow * cloudShadow * (0.14 + 0.86 * uSunVisibility), 1.0, moonBlend);
+    color += specLightColor * (specEnergy * specCloudAtten);
   }
 
-  // --- 7. Restrained Steep-Chop Micro-Foam Flecks (Close Range Only) ---
-  float chopSlope = length(grad);
-  float foamFade = 1.0 - smoothstep(140.0, 960.0, monoDist);
-  float foamNoise = valueNoise(worldXZ * 0.44 + channelDrift * 0.22);
-  float foamThresh = mix(0.42, 0.31, clamp(uWetness * 0.65 + (uWindStrength - 0.8) * 0.45, 0.0, 1.0));
-  float foamMask = smoothstep(foamThresh, foamThresh + 0.18, chopSlope + crestMask * 0.26)
-    * smoothstep(0.46, 0.80, foamNoise)
-    * foamFade
-    * (0.12 + 0.22 * uWetness);
-  vec3 foamColor = (uAmbientColor * 0.72 + uSunColor * uSunIntensity * sunHorizonFade * 0.34 + uSkyHorizon * 0.28) * 0.65;
-  color = mix(color, foamColor, clamp(foamMask, 0.0, 1.0));
+  // --- 6B. Thunderstorm Blazing Electric-Blue-White Lightning Specular Shimmer ---
+  if (uLightningFlash > 0.005) {
+    float NdotBolt = max(dot(N, boltLightDir), 0.0);
+    if (NdotBolt > 0.0) {
+      vec3 halfBoltRaw = boltLightDir + V;
+      vec3 H_bolt = halfBoltRaw / max(length(halfBoltRaw), 1e-4);
+      float NdotHBolt = max(dot(N, H_bolt), 0.0);
+      float VdotHBolt = max(dot(V, H_bolt), 0.0);
+      float omVHB = max(0.0, 1.0 - VdotHBolt);
+      float omVHB2 = omVHB * omVHB;
+      float F_bolt = 0.02 + 0.98 * (omVHB2 * omVHB2 * omVHB);
 
-  // --- 8. Seamless Exponential Horizon Fog Matching lighting.fogColor & lighting.fogDensity ---
+      float alphaBoltCore = max(roughness * roughness * 0.92, 0.0012);
+      float D_boltCore = D_GGX(NdotHBolt, alphaBoltCore);
+      float Vis_boltCore = V_SmithGGX(NdotV, NdotBolt, alphaBoltCore);
+
+      float alphaBoltTrail = clamp(roughness * 2.15, 0.070, 0.42);
+      float D_boltTrail = D_GGX(NdotHBolt, alphaBoltTrail);
+      float Vis_boltTrail = V_SmithGGX(NdotV, NdotBolt, alphaBoltTrail);
+
+      float coreTerm = min(D_boltCore * Vis_boltCore * 0.95, 11.0);
+      float trailTerm = min(D_boltTrail * Vis_boltTrail * 0.36, 4.5);
+      float boltTotal = (coreTerm + trailTerm) * F_bolt * NdotBolt;
+      float whiteCoreMix = clamp(coreTerm / max(coreTerm + trailTerm + 0.25, 1e-4), 0.0, 1.0);
+      vec3 electricSpecCol = mix(vec3(0.42, 0.72, 1.0), vec3(0.95, 0.98, 1.0), whiteCoreMix);
+      color += electricSpecCol * (boltTotal * uLightningFlash * 4.6);
+    }
+  }
+
+  // --- 7. Dynamic Wind-Driven Steep-Chop Micro-Foam & Storm Whitecap Crests ---
+  float chopSlope = length(grad);
+  float foamMaxDist = mix(960.0, 1950.0, uWhitecapStrength);
+  float foamFade = 1.0 - smoothstep(140.0, foamMaxDist, monoDist);
+  float foamNoiseFine = valueNoise(worldXZ * 0.44 - channelDrift * 0.22);
+  float foamNoiseLace = valueNoise((ROT_37 * worldXZ) * 0.17 - channelDrift * 0.11 + vec2(4.7, -9.1));
+  float foamPattern = foamNoiseFine * 0.62 + foamNoiseLace * 0.38;
+
+  // Baseline steep-chop flecks (restrained in calm weather)
+  float foamThresh = mix(0.42, 0.29, clamp(uWetness * 0.55 + (uWindStrength - 0.8) * 0.48, 0.0, 1.0));
+  float chopFoam = smoothstep(foamThresh, foamThresh + 0.18, chopSlope + crestMask * 0.26)
+    * smoothstep(0.46, 0.80, foamNoiseFine)
+    * (0.12 + 0.20 * uWetness);
+
+  // Subtle breaking whitecap crests emerging during thunderstorm / rain / high-wind gales
+  float whitecapCrest = smoothstep(0.11, 0.30, waveHeight + chopSlope * 0.24)
+    * smoothstep(0.36, 0.76, foamPattern)
+    * uWhitecapStrength
+    * (0.46 + 0.24 * gustPatch);
+
+  float foamMask = clamp((chopFoam + whitecapCrest) * foamFade, 0.0, 0.74);
+  vec3 foamColor = (
+    uAmbientColor * 0.76 +
+    uSunColor * (uSunIntensity * sunHorizonFade * directSunScale * 0.34) +
+    uSkyHorizon * 0.32
+  ) * 0.66;
+  foamColor = mix(foamColor, foamColor * vec3(0.95, 1.02, 1.10) + vec3(0.035, 0.045, 0.065) * dayLit, uSnowCover * 0.55);
+  if (uLightningFlash > 0.005) {
+    foamColor += vec3(0.55, 0.74, 1.0) * (uLightningFlash * 0.58);
+  }
+  color = mix(color, foamColor, foamMask);
+
+  // --- 8. Low-Altitude River Mist (Fog / Dawn) & Seamless Exponential Horizon Fog ---
+  float effectiveMistDensity = max(uFogHeightDensity, uSnowCover * 0.16);
+  if (effectiveMistDensity > 0.005) {
+    float camAlt = max(cameraPosition.y, 0.0);
+    float mistCeiling = 95.0;
+    float inLayerFrac = camAlt < mistCeiling ? 1.0 : (mistCeiling / max(camAlt, 1.0));
+    float mistPath = viewDist * clamp(inLayerFrac * 1.15, 0.14, 1.0);
+    float mistBank = 0.82 + 0.18 * valueNoise(worldXZ * 0.0014 - channelDrift * 0.0005);
+    float distMist = 1.0 - exp(-mistPath * effectiveMistDensity * 0.00155 * mistBank);
+    float nearClear = smoothstep(18.0, 140.0, viewDist);
+    float grazingMist = mix(1.0, 0.52, smoothstep(0.10, 0.72, geomNdotV));
+    float riverMist = clamp(
+      distMist * nearClear * grazingMist * clamp(effectiveMistDensity * 1.12, 0.0, 0.94),
+      0.0,
+      0.92
+    );
+
+    vec3 mistColor = mix(uFogColor, uSkyHorizon, 0.35);
+    float mistSunScatter = pow(max(dot(-V, L), 1e-5), 4.0) * sunHorizonFade * uSunVisibility * dayLit;
+    mistColor += uSunScatterColor * (mistSunScatter * 0.18);
+    if (uLightningFlash > 0.005) {
+      mistColor += vec3(0.32, 0.48, 0.84) * (uLightningFlash * 0.28);
+    }
+    color = mix(color, mistColor, riverMist);
+  }
+
   float fogTerm = uFogDensity * viewDist;
   float expFog = 1.0 - exp(-(fogTerm * fogTerm));
   float outerCoord = max(abs(worldXZ.x), abs(worldXZ.y));
@@ -1123,6 +1337,28 @@ export class WaterSystem {
   private readonly uniforms: WaterUniforms;
   private disposed = false;
 
+  // Preallocated scratch colors & C1-smooth wave integration state (zero per-frame heap allocs)
+  private readonly _baseDeep = new THREE.Color(0x06141e);
+  private readonly _baseShallow = new THREE.Color(0x0f2a38);
+  private readonly _winterDeep = new THREE.Color(0x05101a);
+  private readonly _winterShallow = new THREE.Color(0x102533);
+  private readonly _scratchOvercastZenith = new THREE.Color();
+  private readonly _scratchOvercastMid = new THREE.Color();
+  private lastUpdateTime = -1;
+  private smoothedWindStrength = PRESET_SKY_PALETTES['golden-hour'].windBase;
+  private smoothedAdvection = 1.0;
+  private smoothedWhitecap = 0.0;
+  private waveScroll1X = 0;
+  private waveScroll1Y = 0;
+  private waveScroll2X = 0;
+  private waveScroll2Y = 0;
+  private waveScroll3X = 0;
+  private waveScroll3Y = 0;
+  private gustDriftX = 0;
+  private gustDriftY = 0;
+  private fallbackCloudOffX = 0;
+  private fallbackCloudOffY = 0;
+
   constructor(scene: THREE.Scene) {
     this.scene = scene;
 
@@ -1139,6 +1375,7 @@ export class WaterSystem {
     this.normalMap = createSeamlessWaterNormalMap();
 
     const defaultPalette = PRESET_SKY_PALETTES['golden-hour'];
+    const defaultClouds = resolveCloudParams('golden-hour', 'partly-cloudy');
     this.uniforms = {
       uNormalMap: { value: this.normalMap },
       uTime: { value: 0 },
@@ -1146,28 +1383,42 @@ export class WaterSystem {
       uSunDirection: { value: new THREE.Vector3(-0.858, 0.191, -0.476).normalize() },
       uSunColor: { value: new THREE.Color(0xffae57) },
       uSunIntensity: { value: 3.35 },
+      uSunVisibility: { value: 1.0 },
       uAmbientColor: { value: new THREE.Color(0x736b8e) },
       uFogColor: { value: new THREE.Color(0xd49164) },
       uFogDensity: { value: 0.000092 },
+      uFogHeightDensity: { value: 0.0 },
       uWetness: { value: 0.18 },
+      uRainIntensity: { value: 0.0 },
+      uSnowCover: { value: 0.0 },
       uNightEmissive: { value: 0.35 },
       uWindStrength: { value: defaultPalette.windBase },
-      uDeepColor: { value: new THREE.Color(0x06141e) },
-      uShallowColor: { value: new THREE.Color(0x0f2a38) },
+      uWhitecapStrength: { value: 0.0 },
+      uWaveScroll12: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uWaveScroll3: { value: new THREE.Vector2(0, 0) },
+      uGustDrift: { value: new THREE.Vector2(0, 0) },
+      uCloudCoverage: { value: defaultClouds.coverage },
+      uCloudDensity: { value: defaultClouds.density },
+      uCloudShadowStrength: { value: defaultClouds.cloudShadowStrength },
+      uCloudWindOffset: { value: new THREE.Vector2(0, 0) },
+      uLightningFlash: { value: 0.0 },
+      uLightningDir: { value: new THREE.Vector3(0.35, 0.42, -0.84).normalize() },
+      uDeepColor: { value: this._baseDeep.clone() },
+      uShallowColor: { value: this._baseShallow.clone() },
       uSkyZenith: { value: defaultPalette.zenith.clone() },
       uSkyMid: { value: defaultPalette.midSky.clone() },
       uSkyHorizon: { value: new THREE.Color(0xd49164) },
       uSkyAntiSolar: { value: defaultPalette.antiSolar.clone() },
       uSunScatterColor: { value: defaultPalette.sunScatter.clone() },
-      uCloudLitColor: { value: defaultPalette.cloudLit.clone() },
-      uCloudShadowColor: { value: defaultPalette.cloudShadow.clone() },
-      uCloudUnderGlowColor: { value: defaultPalette.cloudUnderGlow.clone() },
+      uCloudLitColor: { value: new THREE.Color(defaultClouds.litColor) },
+      uCloudShadowColor: { value: new THREE.Color(defaultClouds.shadowColor) },
+      uCloudUnderGlowColor: { value: new THREE.Color(defaultClouds.underGlowColor) },
       uUrbanGlowColor: { value: defaultPalette.urbanGlow.clone() },
       uSkyParams: {
         value: new THREE.Vector4(
           defaultPalette.mieStrength,
-          defaultPalette.cloudCoverage,
-          defaultPalette.cloudUnderGlowStrength,
+          defaultClouds.coverage,
+          defaultClouds.underGlowStrength,
           defaultPalette.urbanGlowStrength
         ),
       },
@@ -1200,42 +1451,278 @@ export class WaterSystem {
       return;
     }
 
+    const safeTime = Number.isFinite(time) ? time : 0;
+    const isFirstFrame = this.lastUpdateTime < 0;
+    let safeDt = 0;
+    if (isFirstFrame) {
+      safeDt = 0;
+    } else {
+      const rawDt = safeTime - this.lastUpdateTime;
+      safeDt = rawDt > 0 ? Math.min(rawDt, 0.25) : 0;
+    }
+    this.lastUpdateTime = safeTime;
+
     const u = this.uniforms;
-    u.uTime.value = time;
+    u.uTime.value = safeTime;
     u.uCameraPos.value.copy(cameraPos);
 
     if (lighting.sunDirection.lengthSq() > 1e-6) {
       u.uSunDirection.value.copy(lighting.sunDirection).normalize();
     }
     u.uSunColor.value.copy(lighting.sunColor);
-    u.uSunIntensity.value = Math.max(0, lighting.sunIntensity);
+    u.uSunIntensity.value = Math.max(0, Number.isFinite(lighting.sunIntensity) ? lighting.sunIntensity : 0);
     u.uAmbientColor.value.copy(lighting.ambientColor);
     u.uFogColor.value.copy(lighting.fogColor);
-    u.uFogDensity.value = Math.max(0, lighting.fogDensity);
+    u.uFogDensity.value = Math.max(0, Number.isFinite(lighting.fogDensity) ? lighting.fogDensity : 0);
 
-    const wetness = Math.min(1, Math.max(0, lighting.wetness));
-    const nightEmissive = Math.min(1, Math.max(0, lighting.nightEmissive));
+    const wetness = clamp01(Number.isFinite(lighting.wetness) ? lighting.wetness : 0);
+    const nightEmissive = clamp01(Number.isFinite(lighting.nightEmissive) ? lighting.nightEmissive : 0);
     u.uWetness.value = wetness;
     u.uNightEmissive.value = nightEmissive;
 
+    // 1. Resolve live weather, cloud deck, rain, snow, mist & lightning state
     const palette = PRESET_SKY_PALETTES[lighting.preset] ?? PRESET_SKY_PALETTES.midday;
-    u.uWindStrength.value = palette.windBase + wetness * 0.24;
+    const resolvedWeather: WeatherPreset =
+      lighting.weather ?? (wetness > 0.72 ? 'rain' : 'partly-cloudy');
+    const cloudParams = resolveCloudParams(lighting.preset, resolvedWeather);
 
-    // Synchronize reflected sky & clouds with active atmospheric preset; anchor horizon to lighting.fogColor
-    u.uSkyZenith.value.copy(palette.zenith);
-    u.uSkyMid.value.copy(palette.midSky);
+    const rawRain =
+      lighting.rainIntensity ??
+      (wetness > 0.5 ? (wetness - 0.45) * 1.8 : 0.0);
+    const rainIntensity = clamp01(Number.isFinite(rawRain) ? rawRain : 0);
+    u.uRainIntensity.value = rainIntensity;
+
+    const rawCloudCov =
+      lighting.cloudCoverage ??
+      (lighting.weather ? cloudParams.coverage : palette.cloudCoverage);
+    const cloudCoverage = clamp01(Number.isFinite(rawCloudCov) ? rawCloudCov : cloudParams.coverage);
+
+    const rawCloudDensity = lighting.cloudDensity ?? cloudParams.density;
+    const cloudDensity = clampRange(
+      Number.isFinite(rawCloudDensity) ? rawCloudDensity : cloudParams.density,
+      0.0,
+      2.5
+    );
+
+    const rawCloudShadow = lighting.cloudShadowStrength ?? cloudParams.cloudShadowStrength;
+    const cloudShadowStrength = clamp01(
+      Number.isFinite(rawCloudShadow) ? rawCloudShadow : cloudParams.cloudShadowStrength
+    );
+
+    const rawFogHeight =
+      lighting.fogHeightDensity ??
+      (resolvedWeather === 'fog' ? 0.85 : lighting.preset === 'dawn' ? 0.28 : 0.0);
+    const fogHeightDensity = clamp01(Number.isFinite(rawFogHeight) ? rawFogHeight : 0);
+
+    const rawSnowCover = lighting.snowCover ?? (resolvedWeather === 'snow' ? 0.75 : 0.0);
+    const snowCover = clamp01(Number.isFinite(rawSnowCover) ? rawSnowCover : 0);
+
+    const fallbackSunVis = clamp01(1.0 - smoothstep01(0.54, 0.96, cloudCoverage) * 0.84);
+    const rawSunVis = lighting.sunVisibility ?? fallbackSunVis;
+    const sunVisibility = clamp01(Number.isFinite(rawSunVis) ? rawSunVis : fallbackSunVis);
+
+    u.uCloudCoverage.value = cloudCoverage;
+    u.uCloudDensity.value = cloudDensity;
+    u.uCloudShadowStrength.value = cloudShadowStrength;
+    u.uFogHeightDensity.value = fogHeightDensity;
+    u.uSnowCover.value = snowCover;
+    u.uSunVisibility.value = sunVisibility;
+
+    // Synchronized world-space cloud wind drift (direct copy or smooth fallback integration)
+    const cwo = lighting.cloudWindOffset;
+    if (cwo && Number.isFinite(cwo.x) && Number.isFinite(cwo.y)) {
+      u.uCloudWindOffset.value.set(cwo.x, cwo.y);
+      this.fallbackCloudOffX = cwo.x;
+      this.fallbackCloudOffY = cwo.y;
+    } else {
+      if (isFirstFrame && safeTime > 0) {
+        this.fallbackCloudOffX = cloudParams.windSpeed[0] * safeTime;
+        this.fallbackCloudOffY = cloudParams.windSpeed[1] * safeTime;
+      } else {
+        this.fallbackCloudOffX += cloudParams.windSpeed[0] * safeDt;
+        this.fallbackCloudOffY += cloudParams.windSpeed[1] * safeDt;
+      }
+      u.uCloudWindOffset.value.set(this.fallbackCloudOffX, this.fallbackCloudOffY);
+    }
+
+    // Live thunderstorm lightning flash intensity & world direction
+    const rawFlash = lighting.lightningFlash ?? 0.0;
+    u.uLightningFlash.value = clamp01(Number.isFinite(rawFlash) ? rawFlash : 0.0);
+    const lDir = lighting.lightningDirection;
+    if (
+      lDir &&
+      Number.isFinite(lDir.x) &&
+      Number.isFinite(lDir.y) &&
+      Number.isFinite(lDir.z) &&
+      lDir.lengthSq() > 1e-6
+    ) {
+      u.uLightningDir.value.copy(lDir).normalize();
+    }
+
+    // 2. Dynamic Wind-Driven Swell Steepness, Advection Speed & Storm Whitecaps
+    let windSpeed = 0;
+    let windDirX = 0.48481; // Default Hudson / East River channel axis (29 deg E of N)
+    let windDirZ = -0.87462;
+    const wv = lighting.windVelocity;
+    if (wv && Number.isFinite(wv.x) && Number.isFinite(wv.y) && Number.isFinite(wv.z)) {
+      windSpeed = Math.sqrt(wv.x * wv.x + wv.y * wv.y + wv.z * wv.z);
+      const horizSq = wv.x * wv.x + wv.z * wv.z;
+      if (horizSq > 1e-6) {
+        const invHoriz = 1.0 / Math.sqrt(horizSq);
+        windDirX = wv.x * invHoriz;
+        windDirZ = wv.z * invHoriz;
+      }
+    } else {
+      switch (resolvedWeather) {
+        case 'fog':
+          windSpeed = 1.8;
+          break;
+        case 'clear':
+          windSpeed = 3.6;
+          break;
+        case 'partly-cloudy':
+          windSpeed = 4.8;
+          break;
+        case 'overcast':
+          windSpeed = 6.2;
+          break;
+        case 'snow':
+          windSpeed = 6.8;
+          break;
+        case 'rain':
+          windSpeed = 9.5;
+          break;
+        case 'thunderstorm':
+          windSpeed = 14.5;
+          break;
+        default:
+          windSpeed = 3.8 + wetness * 4.5;
+          break;
+      }
+    }
+
+    const windNorm = clamp01(windSpeed / 15.0);
+    const weatherChopBonus =
+      resolvedWeather === 'thunderstorm'
+        ? 0.26
+        : resolvedWeather === 'rain'
+          ? 0.12
+          : resolvedWeather === 'fog'
+            ? -0.14
+            : 0.0;
+    const targetWindStrength = clampRange(
+      palette.windBase * (0.72 + windNorm * 0.88) + wetness * 0.14 + weatherChopBonus,
+      0.55,
+      1.80
+    );
+    const targetAdvection = clampRange(
+      0.68 +
+        windNorm * 1.42 +
+        (resolvedWeather === 'thunderstorm' ? 0.28 : resolvedWeather === 'rain' ? 0.12 : 0.0),
+      0.58,
+      2.35
+    );
+    const stormWhitecapBase =
+      resolvedWeather === 'thunderstorm'
+        ? 0.56
+        : resolvedWeather === 'rain'
+          ? 0.22
+          : 0.0;
+    const targetWhitecap = clamp01(
+      smoothstep01(0.45, 0.96, windNorm) * 0.72 +
+        rainIntensity * 0.20 +
+        stormWhitecapBase
+    );
+
+    const smoothAlpha = isFirstFrame ? 1.0 : 1.0 - Math.exp(-safeDt * 3.2);
+    this.smoothedWindStrength += (targetWindStrength - this.smoothedWindStrength) * smoothAlpha;
+    this.smoothedAdvection += (targetAdvection - this.smoothedAdvection) * smoothAlpha;
+    this.smoothedWhitecap += (targetWhitecap - this.smoothedWhitecap) * smoothAlpha;
+
+    u.uWindStrength.value = this.smoothedWindStrength;
+    u.uWhitecapStrength.value = this.smoothedWhitecap;
+
+    // Integrate C1-smooth non-harmonic normal-map scroll offsets (zero striping, zero phase jumps)
+    const stepT = isFirstFrame ? clampRange(safeTime, 0, 3600) : safeDt;
+    const adv = this.smoothedAdvection;
+    const windBias = windNorm * 0.014;
+    // Project live wind direction into rotated layer UV spaces (ROT_37 and ROT_N58)
+    const w2x = COS_37 * windDirX - SIN_37 * windDirZ;
+    const w2z = SIN_37 * windDirX + COS_37 * windDirZ;
+    const w3x = COS_N58 * windDirX - SIN_N58 * windDirZ;
+    const w3z = SIN_N58 * windDirX + COS_N58 * windDirZ;
+
+    this.waveScroll1X = wrap01(this.waveScroll1X + (0.0115 * adv - windDirX * windBias * 0.85) * stepT);
+    this.waveScroll1Y = wrap01(this.waveScroll1Y + (0.0185 * adv - windDirZ * windBias * 0.85) * stepT);
+    this.waveScroll2X = wrap01(this.waveScroll2X + (-0.0265 * adv - w2x * windBias * 1.45) * stepT);
+    this.waveScroll2Y = wrap01(this.waveScroll2Y + (0.0195 * adv - w2z * windBias * 1.45) * stepT);
+    this.waveScroll3X = wrap01(this.waveScroll3X + (0.0490 * adv - w3x * windBias * 2.40) * stepT);
+    this.waveScroll3Y = wrap01(this.waveScroll3Y + (-0.0640 * adv - w3z * windBias * 2.40) * stepT);
+
+    // Cat's-paw wind patch drift follows blended channel flow & live wind vector
+    const gustSpeed = 1.45 * adv;
+    this.gustDriftX += (0.48481 * 0.55 + windDirX * 0.45) * gustSpeed * stepT;
+    this.gustDriftY += (-0.87462 * 0.55 + windDirZ * 0.45) * gustSpeed * stepT;
+
+    u.uWaveScroll12.value.set(
+      this.waveScroll1X,
+      this.waveScroll1Y,
+      this.waveScroll2X,
+      this.waveScroll2Y
+    );
+    u.uWaveScroll3.value.set(this.waveScroll3X, this.waveScroll3Y);
+    u.uGustDrift.value.set(this.gustDriftX, this.gustDriftY);
+
+    // 3. Synchronize reflected sky, overcast/storm palette, winter estuary tint & clouds
+    u.uCloudLitColor.value.setHex(cloudParams.litColor);
+    u.uCloudShadowColor.value.setHex(cloudParams.shadowColor);
+    u.uCloudUnderGlowColor.value.setHex(cloudParams.underGlowColor);
     u.uSkyHorizon.value.copy(lighting.fogColor);
-    u.uSkyAntiSolar.value.copy(palette.antiSolar);
-    u.uSunScatterColor.value.copy(palette.sunScatter);
-    u.uCloudLitColor.value.copy(palette.cloudLit);
-    u.uCloudShadowColor.value.copy(palette.cloudShadow);
-    u.uCloudUnderGlowColor.value.copy(palette.cloudUnderGlow);
+
+    // Dynamically shift reflected zenith & mid-sky from clear blue/gold to authentic overcast/storm/fog tones
+    const overcastMix = smoothstep01(0.48, 0.94, cloudCoverage);
+    const stormDarken = clamp01(
+      Math.max(
+        (cloudDensity - 1.2) * 0.62,
+        resolvedWeather === 'thunderstorm' ? 0.78 : resolvedWeather === 'rain' ? 0.40 : 0.0
+      )
+    );
+    const fogWash = clamp01(fogHeightDensity * 0.68 + (resolvedWeather === 'fog' ? 0.28 : 0.0));
+
+    this._scratchOvercastZenith
+      .copy(u.uCloudShadowColor.value)
+      .lerp(lighting.fogColor, 0.22 + fogWash * 0.42);
+    if (stormDarken > 0.01) {
+      this._scratchOvercastZenith.multiplyScalar(1.0 - stormDarken * 0.34);
+    }
+    this._scratchOvercastMid
+      .copy(u.uCloudShadowColor.value)
+      .lerp(lighting.fogColor, 0.56 + fogWash * 0.34);
+    if (stormDarken > 0.01) {
+      this._scratchOvercastMid.multiplyScalar(1.0 - stormDarken * 0.22);
+    }
+
+    const skyOvercastBlend = clamp01(overcastMix * 0.86 + fogWash * 0.45);
+    u.uSkyZenith.value.copy(palette.zenith).lerp(this._scratchOvercastZenith, skyOvercastBlend);
+    u.uSkyMid.value.copy(palette.midSky).lerp(this._scratchOvercastMid, skyOvercastBlend);
+    u.uSkyAntiSolar.value
+      .copy(palette.antiSolar)
+      .lerp(this._scratchOvercastMid, clamp01(skyOvercastBlend * 0.85));
+    u.uSunScatterColor.value
+      .copy(palette.sunScatter)
+      .lerp(lighting.fogColor, clamp01(overcastMix * 0.58 + fogWash * 0.35));
     u.uUrbanGlowColor.value.copy(palette.urbanGlow);
+
+    // Subtle winter Atlantic water body tint under snow conditions
+    u.uDeepColor.value.copy(this._baseDeep).lerp(this._winterDeep, snowCover * 0.65);
+    u.uShallowColor.value.copy(this._baseShallow).lerp(this._winterShallow, snowCover * 0.65);
+
+    const effectiveMie = palette.mieStrength * (0.16 + 0.84 * sunVisibility);
     u.uSkyParams.value.set(
-      palette.mieStrength,
-      palette.cloudCoverage,
-      palette.cloudUnderGlowStrength,
-      palette.urbanGlowStrength
+      effectiveMie,
+      cloudCoverage,
+      cloudParams.underGlowStrength,
+      palette.urbanGlowStrength * (1.0 - fogWash * 0.35)
     );
   }
 

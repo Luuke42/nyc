@@ -6,6 +6,14 @@ interface WindowWithWebkitAudio extends Window {
 }
 
 const MASTER_VOLUME = 0.85;
+const MUSIC_BUS_VOLUME = 0.42;
+const MUSIC_CALM_URL = './audio/blood_cultures_calm.mp3';
+const MUSIC_SWING_URL = './audio/blood_cultures_swing.mp3';
+const MUSIC_ATTACK_TAU_S = 1.1;
+const MUSIC_RELEASE_TAU_S = 3.8;
+const MUSIC_START_OFFSET_S = 0.05;
+const MUSIC_FADE_IN_S = 0.8;
+
 const WIND_MIN_FREQ = 180;
 const WIND_MAX_FREQ = 1400;
 const DIVE_ROAR_BASE_FREQ = 60;
@@ -164,28 +172,44 @@ function createStereoOutput(
 }
 
 /**
- * 100% Procedural Web Audio API Soundscape & SFX Engine for Super Hero New York.
+ * Hybrid Web Audio API Soundscape, Adaptive Vertical Soundtrack & SFX Engine
+ * for Super Hero New York.
  *
- * Synthesizes dynamic stereo wind rush, sub-bass dive aerodynamics, Manhattan
+ * Combines 100% procedural stereo wind rush, sub-bass dive aerodynamics, Manhattan
  * altitude-attenuated city ambience with distant taxi honks & NYPD sirens,
  * wet-night rain bed, iconic wrist web-shooter THWIPs, high-G silk tension
  * shimmer, dive pullout whooshes, web-zip snaps, point-launch catapults,
- * 3-point superhero landings, and distinct ground/wall-run footsteps.
+ * 3-point superhero landings, and distinct ground/wall-run footsteps with a
+ * beat-locked dual-layer adaptive Blood Cultures-inspired instrumental soundtrack
+ * (Calm <-> Swing equal-power vertical crossfade).
  *
- * Zero external audio assets and zero per-frame allocations inside `update()`.
+ * Graceful silent fallback if offline/headless and zero per-frame allocations in `update()`.
  */
 export class SoundEngine {
   muted: boolean = false;
+  musicEnabled: boolean = true;
 
   private ctx: AudioContext | null = null;
   private disposed: boolean = false;
   private initialized: boolean = false;
   private appliedMuted: boolean = false;
+  private appliedMusicEnabled: boolean = true;
 
   // Master & Sub-buses
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private sfxBus: GainNode | null = null;
+
+  // Adaptive Vertical Soundtrack nodes (beat-locked Calm <-> Swing layers)
+  private musicBusGain: GainNode | null = null;
+  private musicCalmGain: GainNode | null = null;
+  private musicSwingGain: GainNode | null = null;
+  private musicCalmSrc: AudioBufferSourceNode | null = null;
+  private musicSwingSrc: AudioBufferSourceNode | null = null;
+  private musicLoadStarted: boolean = false;
+  private musicStarted: boolean = false;
+  private musicAbortController: AbortController | null = null;
+  private musicIntensity: number = 0;
 
   // Pre-baked procedural noise buffers (created once on unlock)
   private whiteNoiseBuf: AudioBuffer | null = null;
@@ -273,6 +297,11 @@ export class SoundEngine {
           // Ignore resume failure in headless environments
         }
       }
+
+      if (this.initialized && !this.musicLoadStarted) {
+        this.musicLoadStarted = true;
+        void this.loadAndStartAdaptiveMusic(this.ctx);
+      }
     }
   }
 
@@ -318,6 +347,15 @@ export class SoundEngine {
   setMuted(muted: boolean): void {
     this.muted = Boolean(muted);
     this.applyMuteState();
+  }
+
+  setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = Boolean(enabled);
+    this.applyMusicEnableState();
+  }
+
+  getMusicIntensity(): number {
+    return this.musicIntensity;
   }
 
   /**
@@ -902,6 +940,250 @@ export class SoundEngine {
   }
 
   /**
+   * Tactile boot-plant impact + adhesive grip resonance when catching a skyscraper
+   * facade into a high-speed wall-run.
+   */
+  playWallAttach(speed: number): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuf) return;
+
+    const now = ctx.currentTime;
+    const energy = clamp((speed - 4) / 22, 0.25, 1.0);
+    const jitter = 0.94 + Math.random() * 0.12;
+
+    // 1. Hollow architectural facade contact thump
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime((175 + energy * 55) * jitter, now);
+    osc.frequency.exponentialRampToValueAtTime(72 * jitter, now + 0.068);
+
+    const thumpGain = ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.0001, now);
+    thumpGain.gain.linearRampToValueAtTime(0.14 + energy * 0.14, now + 0.005);
+    thumpGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.072);
+    thumpGain.gain.linearRampToValueAtTime(0, now + 0.08);
+
+    osc.connect(thumpGain);
+    thumpGain.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.085);
+    osc.onended = () => {
+      thumpGain.disconnect();
+    };
+
+    // 2. Crisp glass/masonry micro-scuff grip bite
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1900 * jitter, now);
+    bp.frequency.exponentialRampToValueAtTime(3200 * jitter, now + 0.055);
+    bp.Q.value = 2.2;
+
+    const scuffGain = ctx.createGain();
+    scuffGain.gain.setValueAtTime(0.0001, now);
+    scuffGain.gain.linearRampToValueAtTime(0.09 + energy * 0.09, now + 0.004);
+    scuffGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.06);
+    scuffGain.gain.linearRampToValueAtTime(0, now + 0.068);
+
+    src.connect(bp);
+    bp.connect(scuffGain);
+    scuffGain.connect(this.sfxBus);
+    src.start(now, Math.random() * 0.8, 0.072);
+    src.onended = () => {
+      bp.disconnect();
+      scuffGain.disconnect();
+    };
+  }
+
+  /**
+   * Fluid rooftop parapet ledge-vault push-off + upward air slice.
+   */
+  playWallVault(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.pinkNoiseBufL) return;
+
+    const now = ctx.currentTime;
+
+    // Parapet hand-push spring pop
+    const popOsc = ctx.createOscillator();
+    popOsc.type = 'sine';
+    popOsc.frequency.setValueAtTime(145, now);
+    popOsc.frequency.exponentialRampToValueAtTime(64, now + 0.09);
+
+    const popGain = ctx.createGain();
+    popGain.gain.setValueAtTime(0.0001, now);
+    popGain.gain.linearRampToValueAtTime(0.18, now + 0.006);
+    popGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
+    popGain.gain.linearRampToValueAtTime(0, now + 0.105);
+
+    popOsc.connect(popGain);
+    popGain.connect(this.sfxBus);
+    popOsc.start(now);
+    popOsc.stop(now + 0.11);
+    popOsc.onended = () => {
+      popGain.disconnect();
+    };
+
+    // Crisp acrobatic flip whoosh
+    const src = ctx.createBufferSource();
+    src.buffer = this.pinkNoiseBufL;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.8;
+    bp.frequency.setValueAtTime(340, now);
+    bp.frequency.exponentialRampToValueAtTime(1320, now + 0.12);
+    bp.frequency.exponentialRampToValueAtTime(480, now + 0.25);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.25);
+    gain.gain.linearRampToValueAtTime(0, now + 0.27);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.sfxBus);
+    src.start(now, Math.random() * 1.4, 0.28);
+    src.onended = () => {
+      bp.disconnect();
+      gain.disconnect();
+    };
+  }
+
+  /**
+   * Explosive Spider-Man wall kick-off impulse when jumping away from a facade.
+   */
+  playWallKick(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.pinkNoiseBufR) return;
+
+    const now = ctx.currentTime;
+
+    const kickOsc = ctx.createOscillator();
+    kickOsc.type = 'sine';
+    kickOsc.frequency.setValueAtTime(180, now);
+    kickOsc.frequency.exponentialRampToValueAtTime(52, now + 0.12);
+
+    const kickGain = ctx.createGain();
+    kickGain.gain.setValueAtTime(0.0001, now);
+    kickGain.gain.linearRampToValueAtTime(0.28, now + 0.006);
+    kickGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.125);
+    kickGain.gain.linearRampToValueAtTime(0, now + 0.135);
+
+    kickOsc.connect(kickGain);
+    kickGain.connect(this.sfxBus);
+    kickOsc.start(now);
+    kickOsc.stop(now + 0.14);
+    kickOsc.onended = () => {
+      kickGain.disconnect();
+    };
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.pinkNoiseBufR;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(420, now);
+    bp.frequency.exponentialRampToValueAtTime(1480, now + 0.1);
+    bp.frequency.exponentialRampToValueAtTime(540, now + 0.22);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+    gain.gain.linearRampToValueAtTime(0, now + 0.24);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.sfxBus);
+    src.start(now, Math.random() * 1.4, 0.25);
+    src.onended = () => {
+      bp.disconnect();
+      gain.disconnect();
+    };
+  }
+
+  /**
+   * Procedural speed-of-sound delayed rolling Manhattan canyon thunderclap.
+   * Schedules crack + sub-bass shockwave + skyscraper echo directly on Web Audio clock.
+   */
+  playThunder(distanceM: number, intensity = 1.0): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.sfxBus || !this.brownNoiseBuf || !this.pinkNoiseBufL) return;
+
+    const safeDist = clamp(Number.isFinite(distanceM) ? distanceM : 550, 80, 2200);
+    const power = clamp(intensity, 0.25, 1.25);
+    const proximity = clamp(1.0 - (safeDist - 120) / 1400, 0.22, 1.0);
+    const delayS = clamp(safeDist / 343.0, 0.12, 2.4);
+    const start = ctx.currentTime + delayS;
+    const pan = (Math.random() * 2 - 1) * 0.55;
+    const voiceOut = createStereoOutput(ctx, pan, this.sfxBus).input;
+
+    // 1. Sharp close-range lightning thunder-crack (strongest < 650m)
+    if (proximity > 0.42) {
+      const crackDur = 0.22 + proximity * 0.25;
+      const crackSrc = ctx.createBufferSource();
+      crackSrc.buffer = this.pinkNoiseBufL;
+      crackSrc.loop = true;
+
+      const crackBp = ctx.createBiquadFilter();
+      crackBp.type = 'bandpass';
+      crackBp.frequency.setValueAtTime(1100 + proximity * 900, start);
+      crackBp.frequency.exponentialRampToValueAtTime(220, start + crackDur);
+      crackBp.Q.value = 0.85;
+
+      const crackGain = ctx.createGain();
+      crackGain.gain.setValueAtTime(0.0001, start);
+      crackGain.gain.linearRampToValueAtTime(0.32 * proximity * power, start + 0.012);
+      crackGain.gain.exponentialRampToValueAtTime(0.0008, start + crackDur);
+      crackGain.gain.linearRampToValueAtTime(0, start + crackDur + 0.02);
+
+      crackSrc.connect(crackBp);
+      crackBp.connect(crackGain);
+      crackGain.connect(voiceOut);
+      crackSrc.start(start, Math.random() * 1.5, crackDur + 0.03);
+      crackSrc.onended = () => {
+        crackBp.disconnect();
+        crackGain.disconnect();
+      };
+    }
+
+    // 2. Deep rolling sub-bass thunder rumble echoing down Manhattan avenues
+    const rumbleDur = 3.2 + (1.0 - proximity) * 1.9;
+    const rumbleSrc = ctx.createBufferSource();
+    rumbleSrc.buffer = this.brownNoiseBuf;
+    rumbleSrc.loop = true;
+
+    const rumbleLp = ctx.createBiquadFilter();
+    rumbleLp.type = 'lowpass';
+    rumbleLp.frequency.setValueAtTime(210 + proximity * 240, start);
+    rumbleLp.frequency.exponentialRampToValueAtTime(75, start + rumbleDur * 0.55);
+    rumbleLp.frequency.exponentialRampToValueAtTime(42, start + rumbleDur);
+    rumbleLp.Q.value = 1.1;
+
+    const rumbleGain = ctx.createGain();
+    const peakRumble = clamp((0.28 + proximity * 0.34) * power, 0.14, 0.62);
+    rumbleGain.gain.setValueAtTime(0.0001, start);
+    rumbleGain.gain.linearRampToValueAtTime(peakRumble, start + 0.09);
+    // Secondary canyon reflection swell mid-roll
+    rumbleGain.gain.linearRampToValueAtTime(peakRumble * 0.58, start + rumbleDur * 0.28);
+    rumbleGain.gain.linearRampToValueAtTime(peakRumble * 0.74, start + rumbleDur * 0.42);
+    rumbleGain.gain.exponentialRampToValueAtTime(0.0008, start + rumbleDur);
+    rumbleGain.gain.linearRampToValueAtTime(0, start + rumbleDur + 0.04);
+
+    rumbleSrc.connect(rumbleLp);
+    rumbleLp.connect(rumbleGain);
+    rumbleGain.connect(voiceOut);
+    rumbleSrc.start(start, Math.random() * 1.8, rumbleDur + 0.06);
+    rumbleSrc.onended = () => {
+      rumbleLp.disconnect();
+      rumbleGain.disconnect();
+      voiceOut.disconnect();
+    };
+  }
+
+  /**
    * Per-frame continuous soundscape modulation (zero allocations).
    * Updates stereo wind rush, dive aerodynamic sub-bass roar, silk cable tension
    * shimmer, dive pullout whoosh triggers, Manhattan city ambience, wet rain bed,
@@ -927,9 +1209,12 @@ export class SoundEngine {
       return;
     }
 
-    // Sync direct mutations to `this.muted` even while suspended/interrupted
+    // Sync direct mutations to `this.muted` / `this.musicEnabled` even while suspended/interrupted
     if (this.muted !== this.appliedMuted) {
       this.applyMuteState();
+    }
+    if (this.musicEnabled !== this.appliedMusicEnabled) {
+      this.applyMusicEnableState();
     }
 
     if (this.ctx.state !== 'running') {
@@ -951,12 +1236,16 @@ export class SoundEngine {
     const windCurve = Math.pow(speedNorm, 1.12);
     const baseWindFreq = lerp(WIND_MIN_FREQ, WIND_MAX_FREQ, windCurve);
 
-    // Organic skyscraper high-altitude breeze breathing
+    // Organic skyscraper high-altitude breeze + live weather storm wind gusts
     const altBreeze = clamp((altitudeAGL - 45) / 280, 0, 1);
+    const weatherWindSpd = lighting.windVelocity
+      ? Math.hypot(lighting.windVelocity.x, lighting.windVelocity.z)
+      : 0;
+    const weatherWindNorm = clamp((weatherWindSpd - 3.5) / 14.0, 0, 1);
     const gustMod =
       0.86 +
       0.14 * Math.sin(this.elapsedTime * 0.53) * Math.cos(this.elapsedTime * 0.27);
-    const altWindGain = altBreeze * 0.055 * gustMod;
+    const altWindGain = (altBreeze * 0.055 + weatherWindNorm * 0.075) * gustMod;
     const windFreqL = clamp(
       baseWindFreq * (0.97 + 0.04 * gustMod) + (isGliding ? 95 * wingsOpen : 0),
       WIND_MIN_FREQ,
@@ -1092,12 +1381,20 @@ export class SoundEngine {
       safeSetTarget(this.cityGain.gain, cityLevel, now, 0.16);
     }
 
-    // Wet avenue / rain shimmer bed from lighting.wetness
+    // Wet avenue / rain downpour shimmer bed from live rainIntensity + surface wetness
     const wetness = clamp(lighting.wetness, 0, 1);
+    const rainRate = clamp(lighting.rainIntensity ?? (wetness > 0.5 ? (wetness - 0.5) * 2.0 : 0), 0, 1);
+    const rainDrive = Math.max(rainRate, wetness * 0.36);
     const rainBedLevel =
-      wetness > 0.03 ? clamp(wetness * 0.072 * (0.45 + 0.55 * altFactor), 0, 0.08) : 0;
+      rainDrive > 0.03
+        ? clamp(
+            (rainRate * 0.135 + wetness * 0.038) * (0.48 + 0.52 * altFactor),
+            0,
+            0.165
+          )
+        : 0;
     if (this.rainBp && this.rainGain) {
-      safeSetTarget(this.rainBp.frequency, lerp(1600, 3200, altFactor), now, 0.2);
+      safeSetTarget(this.rainBp.frequency, lerp(1450, 3400, altFactor * 0.65 + rainRate * 0.35), now, 0.2);
       safeSetTarget(this.rainGain.gain, rainBedLevel, now, 0.22);
     }
 
@@ -1122,6 +1419,43 @@ export class SoundEngine {
           this.playDistantNypdSiren(altFactor);
         }
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Adaptive Vertical Soundtrack Crossfade (Blood Cultures Calm <-> Swing)
+    // -------------------------------------------------------------------------
+    const stName = state.state;
+    let targetIntensity = 0.0;
+    if (
+      stName === 'swinging' ||
+      stName === 'diving' ||
+      stName === 'web-zipping' ||
+      stName === 'point-launching' ||
+      stName === 'wall-running' ||
+      stName === 'gliding' ||
+      speed > 14.0
+    ) {
+      targetIntensity = 1.0;
+    } else if (!state.grounded && stName !== 'perching' && speed > 9.0) {
+      targetIntensity = clamp((speed - 6.0) / 14.0, 0.0, 1.0);
+    }
+
+    // Asymmetric musical smoothing: brisk attack on leap/swing, graceful wind-down on landing
+    const musicTau =
+      targetIntensity > this.musicIntensity ? MUSIC_ATTACK_TAU_S : MUSIC_RELEASE_TAU_S;
+    const smoothAlpha = 1 - Math.exp(-safeDt / musicTau);
+    this.musicIntensity = clamp(
+      this.musicIntensity + (targetIntensity - this.musicIntensity) * smoothAlpha,
+      0,
+      1
+    );
+
+    if (this.musicCalmGain && this.musicSwingGain) {
+      const musicPhase = this.musicIntensity * Math.PI * 0.5;
+      const calmGain = this.musicIntensity >= 0.9999 ? 0 : Math.cos(musicPhase);
+      const swingGain = this.musicIntensity <= 0.0001 ? 0 : Math.sin(musicPhase);
+      safeSetTarget(this.musicCalmGain.gain, calmGain, now, 0.045);
+      safeSetTarget(this.musicSwingGain.gain, swingGain, now, 0.045);
     }
 
     this.prevState = state.state;
@@ -1184,9 +1518,27 @@ export class SoundEngine {
     sfxBus.gain.value = 1.0;
     sfxBus.connect(compressor);
 
+    // Adaptive Vertical Soundtrack Bus -> masterGain (global Mute immediately silences music too)
+    const musicBusGain = ctx.createGain();
+    musicBusGain.gain.value = 0; // Ramps cleanly up to MUSIC_BUS_VOLUME once both layers start
+    musicBusGain.connect(masterGain);
+
+    const initialPhase = this.musicIntensity * Math.PI * 0.5;
+    const musicCalmGain = ctx.createGain();
+    musicCalmGain.gain.value = Math.cos(initialPhase);
+    musicCalmGain.connect(musicBusGain);
+
+    const musicSwingGain = ctx.createGain();
+    musicSwingGain.gain.value = Math.sin(initialPhase);
+    musicSwingGain.connect(musicBusGain);
+
     this.compressor = compressor;
     this.masterGain = masterGain;
     this.sfxBus = sfxBus;
+    this.musicBusGain = musicBusGain;
+    this.musicCalmGain = musicCalmGain;
+    this.musicSwingGain = musicSwingGain;
+    this.appliedMusicEnabled = this.musicEnabled;
 
     // --- Continuous 1: Dual Stereo Bandpass Wind Rush ---
     const windSrcL = ctx.createBufferSource();
@@ -1390,6 +1742,164 @@ export class SoundEngine {
         }
         gainParam.value = MASTER_VOLUME;
       }
+    }
+  }
+
+  private applyMusicEnableState(): void {
+    this.appliedMusicEnabled = this.musicEnabled;
+    if (!this.ctx || !this.musicBusGain || this.ctx.state === 'closed') return;
+
+    const now = this.ctx.currentTime;
+    const gainParam = this.musicBusGain.gain;
+
+    if (!this.musicEnabled) {
+      if (this.ctx.state === 'running' && Number.isFinite(now)) {
+        const current = clamp(gainParam.value, 0, 1);
+        gainParam.cancelScheduledValues(now);
+        gainParam.setValueAtTime(current, now);
+        safeSetTarget(gainParam, 0, now, 0.045);
+      } else {
+        if (Number.isFinite(now)) {
+          gainParam.cancelScheduledValues(now);
+          gainParam.setValueAtTime(0, now);
+        }
+        gainParam.value = 0;
+      }
+    } else if (this.musicStarted) {
+      if (this.ctx.state === 'running' && Number.isFinite(now)) {
+        const current = clamp(gainParam.value, 0, 1);
+        gainParam.cancelScheduledValues(now);
+        gainParam.setValueAtTime(current, now);
+        safeSetTarget(gainParam, MUSIC_BUS_VOLUME, now, 0.08);
+      } else {
+        if (Number.isFinite(now)) {
+          gainParam.cancelScheduledValues(now);
+          gainParam.setValueAtTime(MUSIC_BUS_VOLUME, now);
+        }
+        gainParam.value = MUSIC_BUS_VOLUME;
+      }
+    }
+  }
+
+  private async fetchAndDecodeAudio(
+    ctx: AudioContext,
+    url: string,
+    signal?: AbortSignal
+  ): Promise<AudioBuffer | null> {
+    if (typeof fetch !== 'function') return null;
+
+    const response = await fetch(url, signal ? { signal } : undefined);
+    if (!response.ok) return null;
+
+    const arrayBuffer = await response.arrayBuffer();
+    if (this.disposed || this.ctx !== ctx || ctx.state === 'closed') return null;
+    if (arrayBuffer.byteLength === 0) return null;
+
+    return await new Promise<AudioBuffer | null>((resolve) => {
+      try {
+        const maybePromise = ctx.decodeAudioData(
+          arrayBuffer,
+          (decoded) => resolve(decoded),
+          () => resolve(null)
+        );
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(
+            (decoded) => resolve(decoded),
+            () => resolve(null)
+          );
+        }
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  /**
+   * Fetches and decodes both adaptive soundtrack stems in parallel, then launches
+   * both looping AudioBufferSourceNodes at the exact same future hardware clock
+   * timestamp (`ctx.currentTime + 0.05`) so they remain 100% beat-locked forever.
+   * Silently falls back if offline, headless, or audio assets are unavailable.
+   */
+  private async loadAndStartAdaptiveMusic(ctx: AudioContext): Promise<void> {
+    let abortCtrl: AbortController | null = null;
+    if (typeof AbortController !== 'undefined') {
+      abortCtrl = new AbortController();
+      this.musicAbortController = abortCtrl;
+    }
+
+    try {
+      const [calmBuf, swingBuf] = await Promise.all([
+        this.fetchAndDecodeAudio(ctx, MUSIC_CALM_URL, abortCtrl?.signal),
+        this.fetchAndDecodeAudio(ctx, MUSIC_SWING_URL, abortCtrl?.signal),
+      ]);
+
+      if (this.musicAbortController === abortCtrl) {
+        this.musicAbortController = null;
+      }
+
+      if (
+        this.disposed ||
+        !this.initialized ||
+        this.ctx !== ctx ||
+        ctx.state === 'closed' ||
+        !this.musicBusGain ||
+        !this.musicCalmGain ||
+        !this.musicSwingGain
+      ) {
+        return;
+      }
+
+      if (!calmBuf || !swingBuf || calmBuf.duration <= 0 || swingBuf.duration <= 0) {
+        return;
+      }
+
+      const loopDuration = Math.min(calmBuf.duration, swingBuf.duration);
+
+      const calmSrc = ctx.createBufferSource();
+      calmSrc.buffer = calmBuf;
+      calmSrc.loop = true;
+      calmSrc.loopStart = 0;
+      calmSrc.loopEnd = loopDuration;
+      calmSrc.connect(this.musicCalmGain);
+
+      const swingSrc = ctx.createBufferSource();
+      swingSrc.buffer = swingBuf;
+      swingSrc.loop = true;
+      swingSrc.loopStart = 0;
+      swingSrc.loopEnd = loopDuration;
+      swingSrc.connect(this.musicSwingGain);
+
+      const now = ctx.currentTime;
+      const t0 = now + MUSIC_START_OFFSET_S;
+
+      const phase = this.musicIntensity * Math.PI * 0.5;
+      const initCalm = this.musicIntensity >= 0.9999 ? 0 : Math.cos(phase);
+      const initSwing = this.musicIntensity <= 0.0001 ? 0 : Math.sin(phase);
+
+      this.musicCalmGain.gain.cancelScheduledValues(now);
+      this.musicCalmGain.gain.setValueAtTime(initCalm, now);
+      this.musicSwingGain.gain.cancelScheduledValues(now);
+      this.musicSwingGain.gain.setValueAtTime(initSwing, now);
+
+      this.musicBusGain.gain.cancelScheduledValues(now);
+      this.musicBusGain.gain.setValueAtTime(0, now);
+      if (this.musicEnabled) {
+        this.musicBusGain.gain.setValueAtTime(0.0001, t0);
+        this.musicBusGain.gain.linearRampToValueAtTime(MUSIC_BUS_VOLUME, t0 + MUSIC_FADE_IN_S);
+      }
+
+      // Start BOTH stems on the exact same sample clock timestamp (100% beat-locked & phase-aligned)
+      calmSrc.start(t0);
+      swingSrc.start(t0);
+
+      this.musicCalmSrc = calmSrc;
+      this.musicSwingSrc = swingSrc;
+      this.musicStarted = true;
+    } catch {
+      if (this.musicAbortController === abortCtrl) {
+        this.musicAbortController = null;
+      }
+      // Graceful silent fallback when offline/headless or soundtrack assets cannot be decoded
     }
   }
 
@@ -1605,6 +2115,17 @@ export class SoundEngine {
       }
     };
 
+    if (this.musicAbortController) {
+      try {
+        this.musicAbortController.abort();
+      } catch {
+        // Ignore abort failure
+      }
+      this.musicAbortController = null;
+    }
+
+    stopSource(this.musicCalmSrc);
+    stopSource(this.musicSwingSrc);
     stopSource(this.windSrcL);
     stopSource(this.windSrcR);
     stopSource(this.diveSrc);
@@ -1613,6 +2134,9 @@ export class SoundEngine {
     stopSource(this.citySrc);
     stopSource(this.rainSrc);
 
+    disconnectNode(this.musicCalmGain);
+    disconnectNode(this.musicSwingGain);
+    disconnectNode(this.musicBusGain);
     disconnectNode(this.windBpL);
     disconnectNode(this.windBpR);
     disconnectNode(this.windGainL);
@@ -1636,6 +2160,13 @@ export class SoundEngine {
     disconnectNode(this.compressor);
     disconnectNode(this.masterGain);
 
+    this.musicCalmSrc = null;
+    this.musicSwingSrc = null;
+    this.musicCalmGain = null;
+    this.musicSwingGain = null;
+    this.musicBusGain = null;
+    this.musicLoadStarted = false;
+    this.musicStarted = false;
     this.windSrcL = null;
     this.windSrcR = null;
     this.windBpL = null;

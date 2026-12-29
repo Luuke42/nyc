@@ -4,6 +4,15 @@ export type CameraMode = 'third-person' | 'first-person' | 'vr';
 
 export type TimeOfDayPreset = 'golden-hour' | 'midday' | 'neon-rain-night' | 'dawn';
 
+export type WeatherPreset =
+  | 'clear'
+  | 'partly-cloudy'
+  | 'overcast'
+  | 'rain'
+  | 'thunderstorm'
+  | 'fog'
+  | 'snow';
+
 export type TraversalState =
   | 'grounded'
   | 'airborne'
@@ -85,6 +94,8 @@ export interface HeroPhysicsState {
   wallNormal: THREE.Vector3;
   wallTangent: THREE.Vector3;
   wallRunVertical: boolean;
+  wallRunLean?: number; // -1..1 horizontal wall-run body side lean (+1 = wall on right, -1 = wall on left)
+  wallRunCornerWrapping?: boolean;
   speed: number;
   altitudeAGL: number; // meters above ground/water
   diveEnergy: number; // 0..1 stored kinetic energy from dive-bombing
@@ -136,12 +147,27 @@ export interface SpatialWorldQuery {
 
 export interface LightingState {
   preset: TimeOfDayPreset;
+  weather?: WeatherPreset;
   sunDirection: THREE.Vector3;
   sunColor: THREE.Color;
   sunIntensity: number;
   ambientColor: THREE.Color;
+  hemiGroundColor?: THREE.Color;
   fogColor: THREE.Color;
   fogDensity: number;
+  fogHeightDensity?: number; // 0..1 low-altitude street-canyon / river mist density
   wetness: number; // 0..1 wet asphalt & specular boost
+  snowCover?: number; // 0..1 winter snow dusting on roofs/parks/streets
+  rainIntensity?: number; // 0..1 active rainfall intensity
+  snowIntensity?: number; // 0..1 active snowfall intensity
+  cloudCoverage?: number; // 0..1 volumetric cloud cover
+  cloudDensity?: number; // 0..2 volumetric optical thickness / anvil mass
+  cloudShadowStrength?: number; // 0..1 moving cloud shadows cast onto city
+  cloudWindOffset?: THREE.Vector2; // synchronized world cloud drift for sky & ground shadows
+  windVelocity?: THREE.Vector3; // live 3D NYC wind gust vector (m/s)
+  lightningFlash?: number; // 0..1 live volumetric storm flash intensity
+  lightningDirection?: THREE.Vector3; // unit world direction toward active lightning bolt
+  exposure?: number; // physically-calibrated ACES tone-mapping exposure
+  sunVisibility?: number; // 0..1 sun disk occlusion by cloud/storm deck
   nightEmissive: number; // 0..1 interior & neon window intensity
 }

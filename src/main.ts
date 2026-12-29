@@ -4,6 +4,7 @@ import type {
   HeroPhysicsState,
   InputSnapshot,
   TimeOfDayPreset,
+  WeatherPreset,
 } from './types';
 import {
   getDefaultSpawnPoints,
@@ -52,7 +53,9 @@ export interface SuperHeroNycDebugApi {
   isReady: () => boolean;
   startNow: () => void;
   setCameraMode: (mode: CameraMode) => void;
-  setTimeOfDay: (preset: TimeOfDayPreset) => void;
+  setTimeOfDay: (preset: TimeOfDayPreset, instant?: boolean) => void;
+  setWeather: (weather: WeatherPreset, instant?: boolean) => void;
+  triggerLightning: () => void;
   setQualityTier: (tier: QualityTier) => void;
   teleportSpawn: (spawnId: string) => boolean;
   teleport: (x: number, y: number, z: number, yaw?: number) => void;
@@ -74,7 +77,12 @@ export interface SuperHeroNycDebugApi {
     district: string;
     cameraMode: CameraMode;
     timePreset: TimeOfDayPreset;
+    weatherPreset: WeatherPreset;
     qualityTier: string;
+    cloudCoverage: number;
+    rainIntensity: number;
+    snowIntensity: number;
+    lightningFlash: number;
     xrSupported: boolean;
     xrPresenting: boolean;
     pos: [number, number, number];
@@ -83,6 +91,9 @@ export interface SuperHeroNycDebugApi {
     altitudeAGL: number;
     state: HeroPhysicsState['state'];
     grounded: boolean;
+    wallRunVertical: boolean;
+    wallRunLean: number;
+    wallRunCornerWrapping: boolean;
     diveEnergy: number;
     gForce: number;
     leftWebActive: boolean;
@@ -111,6 +122,16 @@ const TIME_ORDER: readonly TimeOfDayPreset[] = [
   'midday',
   'neon-rain-night',
   'dawn',
+];
+
+const WEATHER_ORDER: readonly WeatherPreset[] = [
+  'clear',
+  'partly-cloudy',
+  'overcast',
+  'rain',
+  'thunderstorm',
+  'fog',
+  'snow',
 ];
 
 const QUALITY_ORDER: readonly QualityTier[] = [
@@ -163,7 +184,8 @@ async function bootstrap(): Promise<void> {
   // 3. Atmosphere, Sky, Water, Post-Processing, PBR Architecture
   const sky = new SkyAndAtmosphere(scene, renderer);
   let currentTimePreset: TimeOfDayPreset = 'golden-hour';
-  let lighting = sky.setPreset(currentTimePreset);
+  let currentWeather: WeatherPreset = sky.getWeather();
+  let lighting = sky.getLightingState();
 
   const water = new WaterSystem(scene);
   const archMats = createArchitectureMaterials();
@@ -202,6 +224,9 @@ async function bootstrap(): Promise<void> {
 
   // 5. Audio, Physics, 100% Procedural IK Animator & Web-Line Renderer
   const sound = new SoundEngine();
+  vfx.setLightningCallback((distanceM, intensity) => {
+    sound.playThunder(distanceM, intensity);
+  });
   const anchorFinder = new WebAnchorFinder();
   const heroAnimator = new ProceduralHeroAnimator(scene);
   const webLines = new WebLineRenderer(scene);
@@ -237,11 +262,27 @@ async function bootstrap(): Promise<void> {
       sound.playPointLaunch();
       pulseXrHaptics(renderer, 'both', 0.85, 55);
     },
-    onFootstep: (_pos, isWall) => {
+    onFootstep: (pos, isWall) => {
       sound.playFootstep(isWall);
       if (isWall) {
+        vfx.spawnWallRunStepVfx(pos, heroController.state.wallNormal, heroController.state.speed);
         pulseXrHaptics(renderer, 'both', 0.16, 16);
       }
+    },
+    onWallAttach: (pos, normal, speed) => {
+      sound.playWallAttach(speed);
+      vfx.spawnWallAttachBurst(pos, normal, speed);
+      pulseXrHaptics(renderer, 'both', Math.min(0.45, 0.18 + speed / 50), 26);
+    },
+    onWallVault: (pos, normal) => {
+      sound.playWallVault();
+      vfx.spawnWallVaultBurst(pos, normal);
+      pulseXrHaptics(renderer, 'both', 0.38, 30);
+    },
+    onWallKick: (pos, normal) => {
+      sound.playWallKick();
+      vfx.spawnWallVaultBurst(pos, normal);
+      pulseXrHaptics(renderer, 'both', 0.48, 32);
     },
   });
 
@@ -255,6 +296,7 @@ async function bootstrap(): Promise<void> {
   const applyAllBudgets = (profile: ResolvedPerformanceProfile) => {
     applyRendererProfile(renderer, profile);
     sky.setShadowBudget(profile.shadowsEnabled, profile.shadowMapSize, profile.shadowExtent);
+    sky.setCloudQuality(profile.tier !== 'quest3s-mobile');
     archMats.setQualityMode(profile.enableFullInteriorParallax);
     streamer.setBudget(
       profile.tileLoadRadius,
@@ -297,9 +339,15 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  const setTimeOfDay = (preset: TimeOfDayPreset) => {
+  const setTimeOfDay = (preset: TimeOfDayPreset, instant = false) => {
     currentTimePreset = preset;
-    lighting = sky.setPreset(preset);
+    lighting = sky.setPreset(preset, instant);
+    currentWeather = sky.getWeather();
+  };
+
+  const setWeather = (weather: WeatherPreset, instant = false) => {
+    currentWeather = weather;
+    lighting = sky.setWeather(weather, instant);
   };
 
   const teleportTo = (x: number, y: number, z: number, yaw = 0) => {
@@ -344,6 +392,9 @@ async function bootstrap(): Promise<void> {
     onSelectTimeOfDay: (preset) => {
       setTimeOfDay(preset);
     },
+    onSelectWeather: (weather) => {
+      setWeather(weather);
+    },
     onTeleportLandmark: (spawn) => {
       teleportTo(spawn.x, spawn.y, spawn.z, spawn.yaw);
       hud.setMenuOpen(false);
@@ -354,6 +405,10 @@ async function bootstrap(): Promise<void> {
     onToggleMute: () => {
       sound.setMuted(!sound.muted);
       return sound.muted;
+    },
+    onToggleMusic: () => {
+      sound.setMusicEnabled(!sound.musicEnabled);
+      return sound.musicEnabled;
     },
     onToggleVrComfort: () => {
       webxr.comfortVignetteEnabled = !webxr.comfortVignetteEnabled;
@@ -403,13 +458,16 @@ async function bootstrap(): Promise<void> {
   renderer.xr.addEventListener('sessionstart', onXrSessionStart);
   renderer.xr.addEventListener('sessionend', onXrSessionEnd);
 
-  // Global gameplay hotkeys (T time-of-day cycle, Alt+Q quality tier cycle; Tab/Esc owned by HudAndMenu)
+  // Global gameplay hotkeys (T time-of-day, Y weather cycle, Alt+Q quality tier; Tab/Esc owned by HudAndMenu)
   const onWindowKeyDown = (e: KeyboardEvent) => {
     if (e.repeat) return;
     if (!playing || hud.isMenuOpen()) return;
     if (e.code === 'KeyT' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       const idx = (TIME_ORDER.indexOf(currentTimePreset) + 1) % TIME_ORDER.length;
       setTimeOfDay(TIME_ORDER[idx]);
+    } else if (e.code === 'KeyY' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const idx = (WEATHER_ORDER.indexOf(currentWeather) + 1) % WEATHER_ORDER.length;
+      setWeather(WEATHER_ORDER[idx]);
     } else if (e.code === 'KeyQ' && e.altKey && !e.ctrlKey && !e.metaKey) {
       const idx = (QUALITY_ORDER.indexOf(requestedQuality) + 1) % QUALITY_ORDER.length;
       setQualityTier(QUALITY_ORDER[idx]);
@@ -452,7 +510,8 @@ async function bootstrap(): Promise<void> {
     console.info('[Super Hero New York] WebGL context restored — reinitializing GPU state.');
     applyAllBudgets(activeProfile);
     onWindowResize();
-    lighting = sky.setPreset(currentTimePreset);
+    lighting = sky.setPreset(currentTimePreset, true);
+    lighting = sky.setWeather(currentWeather, true);
     lastTimeMs = performance.now();
     if (renderLoopFn) {
       renderer.setAnimationLoop(renderLoopFn);
@@ -553,13 +612,14 @@ async function bootstrap(): Promise<void> {
   const leftHandWorld = new THREE.Vector3();
   const rightHandWorld = new THREE.Vector3();
   const camWorldPos = new THREE.Vector3();
+  const lightningDirScratch = new THREE.Vector3(0, 0.5, -0.866);
   const sunScreenProj = { x: 0.5, y: 0.5, visible: 0 };
 
   lastTimeMs = performance.now();
 
   // 9. Expose Automation / Robot-Swinger Debug API
   window.__SUPER_HERO_NYC__ = {
-    version: '2.0.0',
+    version: '2.2.0',
     isReady: () => worldReady && streamer.getLoadedTileCount() > 0,
     startNow: () => {
       playing = true;
@@ -568,6 +628,12 @@ async function bootstrap(): Promise<void> {
     },
     setCameraMode,
     setTimeOfDay,
+    setWeather,
+    triggerLightning: () => {
+      vfx.triggerLightning(heroController.state.position);
+      const flash = vfx.getLightningState(lightningDirScratch);
+      sky.setLightningFlash(flash, lightningDirScratch);
+    },
     setQualityTier,
     teleportSpawn: (spawnId: string) => {
       const sp = spawns.find((s) => s.id === spawnId);
@@ -605,7 +671,12 @@ async function bootstrap(): Promise<void> {
         district: lastDistrict,
         cameraMode: cameraSystem.mode,
         timePreset: currentTimePreset,
+        weatherPreset: currentWeather,
         qualityTier: activeProfile.tier,
+        cloudCoverage: lighting.cloudCoverage ?? 0,
+        rainIntensity: lighting.rainIntensity ?? 0,
+        snowIntensity: lighting.snowIntensity ?? 0,
+        lightningFlash: lighting.lightningFlash ?? 0,
         xrSupported: webxr.vrSupported,
         xrPresenting: webxr.isPresenting(),
         pos: [st.position.x, st.position.y, st.position.z],
@@ -614,6 +685,9 @@ async function bootstrap(): Promise<void> {
         altitudeAGL: st.altitudeAGL,
         state: st.state,
         grounded: st.grounded,
+        wallRunVertical: st.wallRunVertical,
+        wallRunLean: st.wallRunLean ?? 0,
+        wallRunCornerWrapping: Boolean(st.wallRunCornerWrapping),
         diveEnergy: st.diveEnergy,
         gForce: st.gForce,
         leftWebActive: st.leftWeb.active,
@@ -796,10 +870,15 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Update Atmosphere, Water, PBR Shaders, Skyline LOD, Landmarks, Props, Traffic, VFX, Audio
+    // Update Atmosphere, Volumetric Clouds, Lightning Flash Lockstep, Water, PBR Shaders, VFX & Audio
     const diveAmount =
       st.state === 'diving' ? Math.max(0.35, st.diveEnergy) : st.diveEnergy * 0.35;
 
+    // Step VFX first (or query live bolt flash) so storm lightning illuminates sky, clouds, lights,
+    // architecture puddles, river waves & post-processing on the exact same frame!
+    vfx.update(dt, elapsedSec, st.position, st.velocity, lighting, diveAmount);
+    const liveLightningFlash = vfx.getLightningState(lightningDirScratch);
+    sky.setLightningFlash(liveLightningFlash, lightningDirScratch);
     sky.update(st.position, dt);
     lighting = sky.getLightingState();
     cameraSystem.camera.getWorldPosition(camWorldPos);
@@ -812,7 +891,6 @@ async function bootstrap(): Promise<void> {
     timesSquareNeon.update(elapsedSec, lighting, st.position);
     traffic.update(dt, st.position, lighting);
     livingCity.update(dt, elapsedSec, st.position, lighting);
-    vfx.update(dt, elapsedSec, st.position, st.velocity, lighting, diveAmount);
     sound.update(dt, st, lighting);
 
     // Update District, Minimalist HUD & Radar Minimap (throttled district lookup)
@@ -827,20 +905,29 @@ async function bootstrap(): Promise<void> {
         lastDistrict,
         fpsSmoothed,
         streamer.getLoadedTileCount(),
-        requestedQuality
+        requestedQuality,
+        currentWeather
       );
       minimap.update(st, cameraSystem.yaw, lastDistrict);
     }
 
-    // Project Sun into Screen Space for Real-Time Volumetric Manhattanhenge God-Rays!
+    // Project Sun into Screen Space & Sync Weather-Aware Post-Processing!
     sky.projectSunToScreen(cameraSystem.camera, sunScreenProj);
-    const shaftBoost = currentTimePreset === 'golden-hour' ? 1.15 : currentTimePreset === 'dawn' ? 0.95 : currentTimePreset === 'midday' ? 0.55 : 0.0;
+    const shaftBoost =
+      currentTimePreset === 'golden-hour'
+        ? 1.15
+        : currentTimePreset === 'dawn'
+          ? 0.95
+          : currentTimePreset === 'midday'
+            ? 0.55
+            : 0.0;
     post.setSunScreenPosition(
       sunScreenProj.x,
       sunScreenProj.y,
       sunScreenProj.visible * shaftBoost,
       lighting.sunColor
     );
+    post.updateFromLighting(lighting);
 
     // Render Frame (PS5 GTAO + Volumetric Sun-Shafts + HDR Bloom + CAS on PC; Direct Stereo Swapchain on Quest 3S!)
     const vrVignette =

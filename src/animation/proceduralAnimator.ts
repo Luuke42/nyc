@@ -20,6 +20,7 @@ const HERO_GLB_URLS: readonly string[] = [
 ];
 
 const HERO_HIPS_HEIGHT = 0.95;
+const HERO_WALL_STANDOFF = 0.42;
 const FOOT_SOLE_HEIGHT = 0.08;
 const MAX_DT = 0.05;
 const MIN_DT = 1e-4;
@@ -500,6 +501,15 @@ export class ProceduralHeroAnimator {
   private landingIsRoll = false;
   private smoothFacingYaw = 0;
   private wingOpenSmooth = 0;
+  private smoothedWallDist = HERO_WALL_STANDOFF;
+  private wallDistPrimed = false;
+  private wallRunLeanSmooth = 0;
+  private wallCornerWhipSmooth = 0;
+  private wallVaultFlipActive = false;
+  private wallVaultFlipElapsed = 0;
+  private wallVaultFlipDuration = 0.56;
+  private wallVaultTwistSign = 0;
+  private wallVaultTuckEnv = 0;
 
   private readonly leftHandBlend: HandBlendState = {
     thumbCurl: 0.25,
@@ -545,6 +555,10 @@ export class ProceduralHeroAnimator {
   private readonly _vAnchorDir = new THREE.Vector3();
   private readonly _vWallUp = new THREE.Vector3();
   private readonly _vWallRight = new THREE.Vector3();
+  private readonly _vWallNormal = new THREE.Vector3(0, 0, 1);
+  private readonly _vWallRunDir = new THREE.Vector3(0, 1, 0);
+  private readonly _vWallSideRight = new THREE.Vector3(1, 0, 0);
+  private readonly _vWallContactOrigin = new THREE.Vector3();
   private readonly _vLookDir = new THREE.Vector3();
   private readonly _vLookLocal = new THREE.Vector3();
   private readonly _vHipsOffset = new THREE.Vector3();
@@ -1790,13 +1804,49 @@ export class ProceduralHeroAnimator {
       this.landingIsRoll = horizSpeed > 7.5 || (state.landingImpactSpeed > 22 && horizSpeed > 4.5);
     }
 
+    if (next === 'wall-running' || next === 'wall-crawling') {
+      if (prev !== 'wall-running' && prev !== 'wall-crawling') {
+        this.smoothedWallDist = HERO_WALL_STANDOFF;
+        this.wallDistPrimed = false;
+        this.wallRunLeanSmooth =
+          state.wallRunLean !== undefined ? clamp(state.wallRunLean, -1, 1) : 0;
+        this.wallCornerWhipSmooth = 0;
+      }
+    }
+
     if (next === 'airborne') {
-      // Carry subtle athletic launch pitch impulse when releasing from a swing or point-launch
-      if (prev === 'swinging' || prev === 'point-launching' || prev === 'web-zipping') {
+      if (prev === 'wall-running' && state.velocity.y > 7.0) {
+        // Acrobatic Rooftop Parapet Vault / Wall-Kick Follow-Through tuck-flip!
+        const velDotWallN =
+          state.velocity.x * this._vWallNormal.x +
+          state.velocity.y * this._vWallNormal.y +
+          state.velocity.z * this._vWallNormal.z;
+        const isWallKickOut = velDotWallN > 3.5;
+
+        this.wallVaultFlipActive = true;
+        this.wallVaultFlipElapsed = 0;
+        this.wallVaultFlipDuration = isWallKickOut ? 0.60 : 0.56;
+        this.wallVaultTwistSign = isWallKickOut
+          ? Math.abs(this.wallRunLeanSmooth) > 0.1
+            ? Math.sign(this.wallRunLeanSmooth)
+            : state.wallNormal.x >= 0
+              ? 1
+              : -1
+          : 0;
+        this.wallVaultTuckEnv = 0;
+        this.airFlipPitch = 0;
+        this.airFlipYaw = 0;
+        this.airFlipRoll = 0;
+      } else if (prev === 'swinging' || prev === 'point-launching' || prev === 'web-zipping') {
+        // Carry subtle athletic launch pitch impulse when releasing from a swing or point-launch
+        this.wallVaultFlipActive = false;
+        this.wallVaultTuckEnv = 0;
         this.airFlipPitch = clamp(state.airSpinRate.x * 0.12, -0.4, 0.4);
         this.airFlipYaw = 0;
         this.airFlipRoll = 0;
       } else {
+        this.wallVaultFlipActive = false;
+        this.wallVaultTuckEnv = 0;
         this.airFlipPitch = 0;
         this.airFlipYaw = 0;
         this.airFlipRoll = 0;
@@ -1804,6 +1854,9 @@ export class ProceduralHeroAnimator {
     }
 
     if (next !== 'airborne') {
+      this.wallVaultFlipActive = false;
+      this.wallVaultFlipElapsed = 0;
+      this.wallVaultTuckEnv = 0;
       this.airFlipPitch = 0;
       this.airFlipYaw = 0;
       this.airFlipRoll = 0;
@@ -1829,7 +1882,11 @@ export class ProceduralHeroAnimator {
     // Smooth yaw tracking
     let targetYaw = state.facingYaw;
     if (
-      (state.state === 'grounded' || state.state === 'swinging' || state.state === 'gliding' || state.state === 'diving') &&
+      (state.state === 'grounded' ||
+        state.state === 'swinging' ||
+        state.state === 'gliding' ||
+        state.state === 'diving' ||
+        (state.state === 'airborne' && this.wallVaultFlipActive)) &&
       horizSpeed > 2.2
     ) {
       targetYaw = Math.atan2(-vel.x, -vel.z);
@@ -1850,6 +1907,8 @@ export class ProceduralHeroAnimator {
     let targetSpineRoll = 0;
     let bodyStiff = 160;
     let bodyDamp = 22;
+    let hipsStiff = 180;
+    let hipsDamp = 22;
     this._vHipsOffset.set(0, 0, 0);
 
     switch (state.state) {
@@ -1965,28 +2024,47 @@ export class ProceduralHeroAnimator {
       }
 
       case 'airborne': {
-        // Momentum-driven acrobatic front-tuck / corkscrew spin transitioning into skydiving spread-eagle!
+        // Momentum-driven acrobatic front-tuck / rooftop vault somersault -> skydiving spread-eagle!
         const spinMag = state.airSpinRate.length();
         const isFalling = vel.y < -3.0;
-        const spreadEagle = smoothstep(-2.0, -16.0, vel.y) * (1.0 - smoothstep(1.5, 4.0, spinMag));
+        let vaultFinishedThisStep = false;
 
-        if (spinMag > 0.35 && !isFalling) {
-          this.airFlipPitch += state.airSpinRate.x * dt;
-          this.airFlipYaw += state.airSpinRate.y * dt;
-          this.airFlipRoll += state.airSpinRate.z * dt;
-        } else if (spinMag > 0.8) {
-          this.airFlipPitch += state.airSpinRate.x * dt;
-          this.airFlipYaw += state.airSpinRate.y * dt;
-          this.airFlipRoll += state.airSpinRate.z * dt;
+        if (this.wallVaultFlipActive) {
+          this.wallVaultFlipElapsed += dt;
+          const u = clamp(this.wallVaultFlipElapsed / this.wallVaultFlipDuration, 0, 1);
+          const flipAngle = smoothstep(0.04, 0.94, u) * Math.PI * 2;
+          const env = Math.sin(u * Math.PI);
+          this.wallVaultTuckEnv = env;
+          this.airFlipPitch = flipAngle;
+          this.airFlipYaw = env * 0.18 * this.wallVaultTwistSign;
+          this.airFlipRoll = env * 0.26 * this.wallVaultTwistSign;
+          if (u >= 1.0) {
+            vaultFinishedThisStep = true;
+          }
         } else {
-          // Gracefully unwind nearest 2*PI revolution into clean upright / freefall attitude
-          const targetP = Math.round(this.airFlipPitch / (Math.PI * 2)) * Math.PI * 2;
-          const targetY = Math.round(this.airFlipYaw / (Math.PI * 2)) * Math.PI * 2;
-          const targetR = Math.round(this.airFlipRoll / (Math.PI * 2)) * Math.PI * 2;
-          this.airFlipPitch = damp(this.airFlipPitch, targetP, 6.5, dt);
-          this.airFlipYaw = damp(this.airFlipYaw, targetY, 6.5, dt);
-          this.airFlipRoll = damp(this.airFlipRoll, targetR, 6.5, dt);
+          this.wallVaultTuckEnv = 0;
+          if (spinMag > 0.35 && !isFalling) {
+            this.airFlipPitch += state.airSpinRate.x * dt;
+            this.airFlipYaw += state.airSpinRate.y * dt;
+            this.airFlipRoll += state.airSpinRate.z * dt;
+          } else if (spinMag > 0.8) {
+            this.airFlipPitch += state.airSpinRate.x * dt;
+            this.airFlipYaw += state.airSpinRate.y * dt;
+            this.airFlipRoll += state.airSpinRate.z * dt;
+          } else {
+            // Gracefully unwind nearest 2*PI revolution into clean upright / freefall attitude
+            const targetP = Math.round(this.airFlipPitch / (Math.PI * 2)) * Math.PI * 2;
+            const targetY = Math.round(this.airFlipYaw / (Math.PI * 2)) * Math.PI * 2;
+            const targetR = Math.round(this.airFlipRoll / (Math.PI * 2)) * Math.PI * 2;
+            this.airFlipPitch = damp(this.airFlipPitch, targetP, 6.5, dt);
+            this.airFlipYaw = damp(this.airFlipYaw, targetY, 6.5, dt);
+            this.airFlipRoll = damp(this.airFlipRoll, targetR, 6.5, dt);
+          }
         }
+
+        const vaultTuck = this.wallVaultTuckEnv;
+        const spreadEagle =
+          smoothstep(-2.0, -16.0, vel.y) * (1.0 - smoothstep(1.5, 4.0, spinMag)) * (1.0 - vaultTuck);
 
         this._qFacing.setFromAxisAngle(WORLD_UP, this.smoothFacingYaw);
         const basePitch = lerp(-0.18, -0.92, spreadEagle);
@@ -1997,13 +2075,29 @@ export class ProceduralHeroAnimator {
         this._qFlip.setFromEuler(this._e0);
         this._qBodyTarget.copy(this._qFacing).multiply(this._qFlip);
 
-        // Tuck spine tightly during flips, arch chest open during skydiving spread-eagle!
-        const tuckAmt = smoothstep(0.6, 3.0, spinMag);
-        targetSpinePitch = lerp(0.18, -0.26, spreadEagle) + 0.55 * tuckAmt;
-        targetSpineYaw = Math.sin(time * 2.5) * 0.08;
-        targetSpineRoll = clamp(-latAccel * 0.015, -0.2, 0.2);
-        bodyStiff = 120;
-        bodyDamp = 17;
+        // Tuck spine tightly during vault/flips, arch chest open during skydiving spread-eagle!
+        const tuckAmt = clamp(Math.max(smoothstep(0.6, 3.0, spinMag), vaultTuck), 0, 1);
+        targetSpinePitch = lerp(0.18, -0.26, spreadEagle) + (0.55 + 0.22 * vaultTuck) * tuckAmt;
+        targetSpineYaw = Math.sin(time * 2.5) * 0.08 * (1 - vaultTuck) - vaultTuck * 0.22 * this.wallVaultTwistSign;
+        targetSpineRoll = clamp(-latAccel * 0.015, -0.2, 0.2) + vaultTuck * 0.14 * this.wallVaultTwistSign;
+
+        if (this.wallVaultFlipActive) {
+          bodyStiff = 300;
+          bodyDamp = 28;
+        } else {
+          bodyStiff = 120;
+          bodyDamp = 17;
+        }
+
+        if (vaultFinishedThisStep) {
+          // 2*PI wraps seamlessly to 0 with zero quaternion discontinuity!
+          this.wallVaultFlipActive = false;
+          this.wallVaultFlipElapsed = 0;
+          this.wallVaultTuckEnv = 0;
+          this.airFlipPitch = 0;
+          this.airFlipYaw = 0;
+          this.airFlipRoll = 0;
+        }
         break;
       }
 
@@ -2030,47 +2124,117 @@ export class ProceduralHeroAnimator {
       }
 
       case 'wall-running': {
-        // Hero runs athletically on two feet along the building wall:
-        // Local +Y = wallNormal (away from glass), Local -Z = run direction on wall plane!
-        const wallN = this._vUp.copy(state.wallNormal);
+        // Insomniac Spider-Man 2 athletic facade wall-run (Vertical Skyscraper Sprint vs Horizontal Wall-Run):
+        // Local +Y = wallNormal (out from glass), Local -Z = runDir (tangent on facade), Local +X = wallSideRight!
+        const wallN = this._vWallNormal.copy(state.wallNormal);
         if (wallN.lengthSq() < 1e-4) wallN.set(0, 0, 1);
         else wallN.normalize();
 
-        // Determine run direction along the wall plane
+        // Exact run direction projected strictly onto the facade plane
+        const runDir = this._vWallRunDir;
         if (state.speed > 1.2) {
-          this._v0.copy(vel);
+          runDir.copy(vel);
         } else if (state.wallRunVertical) {
-          this._v0.copy(WORLD_UP);
+          runDir.copy(WORLD_UP);
         } else if (state.wallTangent.lengthSq() > 1e-4) {
-          this._v0.copy(state.wallTangent);
+          runDir.copy(state.wallTangent);
         } else {
-          this._v0.copy(WORLD_UP);
+          runDir.copy(WORLD_UP);
         }
-        this._v0.addScaledVector(wallN, -this._v0.dot(wallN));
-        if (this._v0.lengthSq() < 1e-4) this._v0.copy(WORLD_UP);
-        else this._v0.normalize();
+        runDir.addScaledVector(wallN, -runDir.dot(wallN));
+        if (runDir.lengthSq() < 1e-4) runDir.copy(WORLD_UP);
+        else runDir.normalize();
 
-        this.buildForwardUpQuat(this._v0, wallN, this._qBodyTarget);
+        // Right-handed facade lateral axis (+X hero right = runDir × wallN)
+        const wallRight = this._vWallSideRight.crossVectors(runDir, wallN);
+        if (wallRight.lengthSq() < 1e-4) {
+          wallRight.set(wallN.z, 0, -wallN.x);
+        }
+        if (wallRight.lengthSq() < 1e-4) wallRight.copy(LOCAL_RIGHT);
+        else wallRight.normalize();
 
-        // Athletic forward sprint lean along the wall
-        const runLean = -0.26 - 0.14 * clamp(state.speed / 24, 0, 1);
-        this._e0.set(runLean, 0, 0, 'YXZ');
-        this._q0.setFromEuler(this._e0);
-        this._qBodyTarget.multiply(this._q0);
+        this.buildForwardUpQuat(runDir, wallN, this._qBodyTarget);
 
+        // Tight stride phase synced to state.speed / 1.95 -> ZERO foot slip on skyscraper glass!
         const wallSpeed = Math.max(state.speed, 4.0);
-        this.stridePhase += (wallSpeed / 2.35) * Math.PI * 2 * dt;
-        const bob = Math.abs(Math.sin(this.stridePhase)) * 0.075 - 0.08;
+        const speedNorm = clamp(state.speed / 20.0, 0, 1);
+        this.stridePhase += (wallSpeed / 1.95) * Math.PI * 2 * dt;
+        const sinP = Math.sin(this.stridePhase);
+        const cosP = Math.cos(this.stridePhase);
 
-        // Offset hero along actual 3D wallNormal (works on any vertical or angled Manhattan facade!) so soles plant flush
-        const wallDist = this.probeWallOffset(state, world, wallN);
-        this._vHipsOffset.copy(wallN).multiplyScalar(HERO_HIPS_HEIGHT + bob - wallDist);
+        // Smooth wall-run side lean (-1 = wall on left, +1 = wall on right, 0 = vertical) & corner-wrap whip
+        const rawLean =
+          state.wallRunLean !== undefined
+            ? clamp(state.wallRunLean, -1, 1)
+            : state.wallRunVertical
+              ? 0
+              : clamp(wallRight.y, -1, 1);
+        this.wallRunLeanSmooth = damp(this.wallRunLeanSmooth, rawLean, 12.0, dt);
 
-        targetSpinePitch = 0.24;
-        targetSpineYaw = Math.sin(this.stridePhase) * 0.22;
-        targetSpineRoll = Math.cos(this.stridePhase) * 0.06;
-        bodyStiff = 200;
-        bodyDamp = 24;
+        const whipTarget = state.wallRunCornerWrapping ? 1.0 : 0.0;
+        this.wallCornerWhipSmooth = damp(this.wallCornerWhipSmooth, whipTarget, 16.0, dt);
+        const whip = this.wallCornerWhipSmooth;
+
+        // Smoothly probed exact distance from physics capsule center to outer facade/pier face (zero clipping into pilasters!)
+        const rawWallDist = this.probeWallOffset(state, world, wallN, dt);
+        const wallDist = clamp(rawWallDist, 0.18, 0.30);
+
+        // Cache exact facade surface point directly beneath capsule center for flush boot contact IK!
+        this._vWallContactOrigin
+          .copy(state.position)
+          .addScaledVector(WORLD_UP, HERO_HIPS_HEIGHT)
+          .addScaledVector(wallN, -wallDist);
+
+        if (state.wallRunVertical) {
+          // VERTICAL SKYSCRAPER SPRINT UP:
+          // Aggressive forward sprint pitch (-0.36..-0.48), counter-rotating hips/shoulders & explosive push-off surge!
+          const runLean = -0.36 - 0.12 * speedNorm;
+          const hipYaw = -sinP * 0.16;
+          const hipRoll = cosP * 0.05;
+          this._e0.set(runLean, hipYaw, hipRoll, 'YXZ');
+          this._q0.setFromEuler(this._e0);
+          this._qBodyTarget.multiply(this._q0);
+
+          const pushOffSurge = Math.pow(Math.abs(sinP), 1.35) * 0.072;
+          const hipsClearance = HERO_HIPS_HEIGHT - 0.14 + pushOffSurge;
+          this._vHipsOffset
+            .copy(wallN)
+            .multiplyScalar(hipsClearance - wallDist)
+            .addScaledVector(wallRight, cosP * 0.024);
+
+          targetSpinePitch = 0.28 + 0.08 * speedNorm;
+          targetSpineYaw = sinP * 0.30;
+          targetSpineRoll = cosP * 0.08;
+        } else {
+          // HORIZONTAL / DIAGONAL FACADE WALL-RUN ACROSS:
+          // Dynamic gravity-defying inward wall bank (skyward roll tilt), aggressive -0.32 forward drive,
+          // and crisp corner-wrap shoulder whip around Manhattan building corners!
+          const lean = this.wallRunLeanSmooth;
+          const runLean = -0.32 - 0.06 * speedNorm - 0.12 * whip;
+          const skyTiltRoll = -lean * (0.28 + 0.10 * speedNorm);
+          const hipYaw = -sinP * 0.12 - lean * 0.18 * whip;
+          const hipRoll = skyTiltRoll + cosP * 0.04;
+          this._e0.set(runLean, hipYaw, hipRoll, 'YXZ');
+          this._q0.setFromEuler(this._e0);
+          this._qBodyTarget.multiply(this._q0);
+
+          const pushOffSurge = Math.pow(Math.abs(sinP), 1.35) * 0.058;
+          const hipsClearance = HERO_HIPS_HEIGHT - 0.15 + pushOffSurge;
+          this._vHipsOffset
+            .copy(wallN)
+            .multiplyScalar(hipsClearance - wallDist)
+            .addScaledVector(wallRight, cosP * 0.02 + lean * 0.03);
+
+          targetSpinePitch = 0.26 + 0.06 * speedNorm + 0.10 * whip;
+          targetSpineYaw = sinP * 0.24 - lean * 0.42 * whip;
+          targetSpineRoll = cosP * 0.06 + lean * (0.14 + 0.14 * whip);
+        }
+
+        // Crisp high stiffness plants boots cleanly onto skyscraper glass within ~120ms without rubbery overshoot!
+        bodyStiff = 240;
+        bodyDamp = 26;
+        hipsStiff = 240;
+        hipsDamp = 26;
         break;
       }
 
@@ -2096,7 +2260,7 @@ export class ProceduralHeroAnimator {
         this.buildForwardUpQuat(this._v1, this._vWallUp, this._qBodyTarget);
 
         this.wallCrawlPhase += (state.speed / 1.35) * Math.PI * 2 * dt;
-        const wallDist = this.probeWallOffset(state, world, wallN);
+        const wallDist = this.probeWallOffset(state, world, wallN, dt);
         this._vWallRight.crossVectors(this._vWallUp, wallN).normalize();
         // Keep belly ~0.26m from actual angled wall facade + slight lateral crawl sway!
         this._vHipsOffset
@@ -2227,7 +2391,7 @@ export class ProceduralHeroAnimator {
 
     // Integrate whole-body quaternion & hips offset springs
     this.bodyQuatSpring.update(this._qBodyTarget, bodyStiff, bodyDamp, dt);
-    this.hipsOffsetSpring.update(this._vHipsOffset, 180, 22, dt);
+    this.hipsOffsetSpring.update(this._vHipsOffset, hipsStiff, hipsDamp, dt);
 
     this.bodyPivot.quaternion.copy(this.bodyQuatSpring.value);
     this.bodyPivot.position.set(
@@ -2262,13 +2426,39 @@ export class ProceduralHeroAnimator {
     bone.quaternion.copy(restQuat).multiply(this._q0);
   }
 
-  private probeWallOffset(state: HeroPhysicsState, world: SpatialWorldQuery, wallN: THREE.Vector3): number {
-    this._vRayOrigin.copy(state.position).addScaledVector(WORLD_UP, HERO_HIPS_HEIGHT).addScaledVector(wallN, 0.35);
+  private probeWallOffset(
+    state: HeroPhysicsState,
+    world: SpatialWorldQuery,
+    wallN: THREE.Vector3,
+    dt: number
+  ): number {
+    const probeBackoff = 0.40;
+    this._vRayOrigin
+      .copy(state.position)
+      .addScaledVector(WORLD_UP, HERO_HIPS_HEIGHT)
+      .addScaledVector(wallN, probeBackoff);
     this._vRayDir.copy(wallN).negate();
-    const hit = world.raycastWorld(this._vRayOrigin, this._vRayDir, 1.35);
-    if (!hit) return 0.22;
-    // Distance from physics center (rayOrigin - 0.35 * wallN) to wall surface
-    return clamp(hit.distance - 0.35, 0.0, 0.72);
+    const hit = world.raycastWorld(this._vRayOrigin, this._vRayDir, 1.55);
+
+    if (hit) {
+      // Exact distance from physics capsule center to real glass/brick facade
+      const rawDist = clamp(hit.distance - probeBackoff, 0.04, 0.85);
+      if (!this.wallDistPrimed) {
+        this.smoothedWallDist = rawDist;
+        this.wallDistPrimed = true;
+      } else {
+        this.smoothedWallDist = damp(this.smoothedWallDist, rawDist, 24.0, dt);
+      }
+    } else {
+      // Smooth fallback toward HERO_WALL_STANDOFF (0.42m) near chamfered corners or thin facades (zero 20cm pop!)
+      if (!this.wallDistPrimed) {
+        this.smoothedWallDist = HERO_WALL_STANDOFF;
+        this.wallDistPrimed = true;
+      } else {
+        this.smoothedWallDist = damp(this.smoothedWallDist, HERO_WALL_STANDOFF, 10.0, dt);
+      }
+    }
+    return this.smoothedWallDist;
   }
 
   // ===========================================================================
@@ -2346,7 +2536,7 @@ export class ProceduralHeroAnimator {
 
       case 'airborne': {
         const spinMag = state.airSpinRate.length();
-        const tuck = smoothstep(0.6, 2.8, spinMag);
+        const tuck = clamp(Math.max(smoothstep(0.6, 2.8, spinMag), this.wallVaultTuckEnv), 0, 1);
         const spread = smoothstep(-2.0, -14.0, state.velocity.y) * (1 - tuck);
         const wave = Math.sin(time * 9.0) * 0.04;
 
@@ -2389,14 +2579,102 @@ export class ProceduralHeroAnimator {
       }
 
       case 'wall-running': {
-        // Rapid athletic sprint arm-pump parallel to building facade
+        // Contralateral athletic sprinter arm-pump (opposite legs!) + Horizontal Wall-Graze Balance Hand!
         const p = this.stridePhase;
-        const sL = Math.sin(p);
-        const sR = -sL;
-        this._vLHandTarget.set(-0.32, 0.16 + Math.max(0, sL) * 0.26, -0.08 - sL * 0.34);
-        this._vRHandTarget.set(0.32, 0.16 + Math.max(0, sR) * 0.26, -0.08 - sR * 0.34);
-        leftGesture = 'open-splay';
-        rightGesture = 'open-splay';
+        const swingL = -Math.sin(p); // Opposite to left leg!
+        const swingR = Math.sin(p);
+        const speedNorm = clamp(state.speed / 18.0, 0.45, 1.0);
+        const peakSprint = state.speed > 13.5;
+
+        if (state.wallRunVertical) {
+          // VERTICAL SKYSCRAPER SPRINT: powerful alternating ~85-deg bent-elbow sprinter pump tight past ribs!
+          const amp = 0.28 + 0.10 * speedNorm;
+          this._vLHandTarget.set(
+            -0.25 - Math.max(0, -swingL) * 0.03,
+            0.16 + Math.max(0, swingL) * 0.22 + Math.max(0, -swingL) * 0.05,
+            -0.14 - swingL * amp
+          );
+          this._vRHandTarget.set(
+            0.25 + Math.max(0, -swingR) * 0.03,
+            0.16 + Math.max(0, swingR) * 0.22 + Math.max(0, -swingR) * 0.05,
+            -0.14 - swingR * amp
+          );
+          // Tight sprinter elbow poles driving past ribs without outward flare
+          this._vLHandPole.set(-0.38, -0.42, 0.82);
+          this._vRHandPole.set(0.38, -0.42, 0.82);
+          leftGesture = peakSprint && (state.speed > 15.8 || swingL > 0.05) ? 'fist' : 'open-splay';
+          rightGesture = peakSprint && (state.speed > 15.8 || swingR > 0.05) ? 'fist' : 'open-splay';
+          leftForearmTwist = 0.18;
+          rightForearmTwist = -0.18;
+        } else {
+          // HORIZONTAL FACADE WALL-RUN:
+          // Exterior arm pumps powerfully for balance & speed while wall-side arm occasionally reaches
+          // low/inward in a cool Insomniac fingertip balance graze close to the skyscraper glass!
+          const lean = this.wallRunLeanSmooth;
+          const wallOnLeft = lean < 0;
+          const wallLeanMag = smoothstep(0.15, 0.65, Math.abs(lean));
+          const grazeWave = smoothstep(0.18, 0.72, Math.sin(time * 2.35 + 0.6) * 0.5 + 0.5);
+          const grazeBlend = clamp(Math.max(grazeWave * 0.92, this.wallCornerWhipSmooth) * wallLeanMag, 0, 1);
+
+          // Base powerful athletic pump for both arms in bodyPivot space
+          const pumpAmp = 0.28 + 0.10 * speedNorm;
+          this._vLHandTarget.set(
+            -0.31 - (wallOnLeft ? 0.0 : 0.05),
+            0.16 + Math.max(0, swingL) * 0.25,
+            -0.12 - swingL * pumpAmp
+          );
+          this._vRHandTarget.set(
+            0.31 + (wallOnLeft ? 0.05 : 0.0),
+            0.16 + Math.max(0, swingR) * 0.25,
+            -0.12 - swingR * pumpAmp
+          );
+          this._vLHandPole.set(-0.46, -0.38, 0.80);
+          this._vRHandPole.set(0.46, -0.38, 0.80);
+          leftGesture = peakSprint && !wallOnLeft ? 'fist' : 'open-splay';
+          rightGesture = peakSprint && wallOnLeft ? 'fist' : 'open-splay';
+
+          if (grazeBlend > 0.01) {
+            const wallArmRig = wallOnLeft ? rig.leftArm : rig.rightArm;
+            const sideSign = wallOnLeft ? -1 : 1;
+            const pumpTarget = wallOnLeft ? this._vLHandTarget : this._vRHandTarget;
+            const pumpPole = wallOnLeft ? this._vLHandPole : this._vRHandPole;
+
+            // Convert wall-side arm's pump target & pole into world space for smooth blending
+            pumpTarget.applyMatrix4(this.bodyPivot.matrixWorld);
+            pumpPole.transformDirection(this.bodyPivot.matrixWorld);
+
+            // Compute exact fingertip graze point close to the glass facade within natural bent-elbow arm reach!
+            const shoulderWorld = this._v2.setFromMatrixPosition(wallArmRig.arm.matrixWorld);
+            const shoulderToPlane = this._v4.subVectors(shoulderWorld, this._vWallContactOrigin);
+            const shoulderWallDist = shoulderToPlane.dot(this._vWallNormal);
+            const maxReach = (wallArmRig.upperLen + wallArmRig.lowerLen) * 0.88;
+            const grazeClearance = Math.max(0.14, shoulderWallDist - maxReach * 0.90);
+
+            this._v3
+              .copy(this._vWallContactOrigin)
+              .addScaledVector(this._vWallRunDir, 0.14 + Math.sin(p) * 0.08 * sideSign)
+              .addScaledVector(this._vWallSideRight, sideSign * 0.26)
+              .addScaledVector(this._vWallNormal, grazeClearance);
+
+            pumpTarget.lerp(this._v3, grazeBlend);
+
+            // Swept-back balancing elbow pole pointing outward/back away from glass
+            this._v4.set(sideSign * 0.56, 0.12, 0.82).transformDirection(this.bodyPivot.matrixWorld);
+            pumpPole.lerp(this._v4, grazeBlend);
+
+            if (wallOnLeft) {
+              leftWorldDirect = true;
+              leftGesture = 'open-splay';
+              leftWristCock = 0.72 * grazeBlend;
+              leftForearmTwist = -0.25 * grazeBlend;
+            } else {
+              rightWorldDirect = true;
+              rightGesture = 'open-splay';
+              rightWristCock = 0.72 * grazeBlend;
+              rightForearmTwist = 0.25 * grazeBlend;
+            }
+          }
+        }
         break;
       }
 
@@ -2895,24 +3173,24 @@ export class ProceduralHeroAnimator {
 
       case 'airborne': {
         const spinMag = state.airSpinRate.length();
-        const tuck = smoothstep(0.6, 2.8, spinMag);
+        const tuck = clamp(Math.max(smoothstep(0.6, 2.8, spinMag), this.wallVaultTuckEnv), 0, 1);
         const spread = smoothstep(-2.0, -14.0, state.velocity.y) * (1 - tuck);
 
-        // Asymmetric heroic tuck during spins -> skydiving spread-eagle on descent!
+        // Asymmetric heroic tuck during spins / rooftop vault flips -> skydiving spread-eagle on descent!
         this._vLFootTarget.set(
           lerp(-0.18 - 0.12 * spread, -0.16, tuck),
-          lerp(-0.62 + 0.14 * spread, -0.32, tuck),
+          lerp(-0.62 + 0.14 * spread, -0.30, tuck),
           lerp(-0.18 + 0.42 * spread, -0.28, tuck)
         );
         this._vRFootTarget.set(
           lerp(0.18 + 0.12 * spread, 0.16, tuck),
-          lerp(-0.74 + 0.16 * spread, -0.38, tuck),
+          lerp(-0.74 + 0.16 * spread, -0.36, tuck),
           lerp(0.14 + 0.34 * spread, -0.18, tuck)
         );
-        this._vLKneePole.set(-0.34 - 0.14 * tuck, 0.18, -0.90);
-        this._vRKneePole.set(0.34 + 0.14 * tuck, 0.18, -0.90);
-        leftFootPoint = 0.45;
-        rightFootPoint = 0.45;
+        this._vLKneePole.set(-0.34 - 0.14 * tuck, 0.18 + 0.10 * this.wallVaultTuckEnv, -0.90);
+        this._vRKneePole.set(0.34 + 0.14 * tuck, 0.18 + 0.10 * this.wallVaultTuckEnv, -0.90);
+        leftFootPoint = lerp(0.45, 0.68, this.wallVaultTuckEnv);
+        rightFootPoint = lerp(0.45, 0.68, this.wallVaultTuckEnv);
         break;
       }
 
@@ -2934,25 +3212,48 @@ export class ProceduralHeroAnimator {
       }
 
       case 'wall-running': {
-        // Rapid athletic sprint strides planting on the vertical wall!
+        // Exact facade-aligned world-space boot IK + dramatic high knee drive (up to 0.34m off glass!)
+        // Eliminates ALL floating & clipping caused by body lean/banking pitch rotation!
+        leftWorldDirect = true;
+        rightWorldDirect = true;
+
         const p = this.stridePhase;
         const sL = Math.sin(p);
         const cL = Math.cos(p);
         const sR = -sL;
         const cR = -cL;
 
-        const liftL = Math.max(0, cL) * 0.24;
-        const liftR = Math.max(0, cR) * 0.24;
-        this._vLFootTarget.set(-0.13, -0.84 + liftL, -sL * 0.42);
-        this._vRFootTarget.set(0.13, -0.84 + liftR, -sR * 0.42);
-        leftToeBend = Math.max(0, -sL) * 0.45;
-        rightToeBend = Math.max(0, -sR) * 0.45;
-        alignLeftToSurface = liftL < 0.04;
-        alignRightToSurface = liftR < 0.04;
-        this._vLFootNormal.copy(state.wallNormal);
-        this._vRFootNormal.copy(state.wallNormal);
-        this._vLFootFwd.copy(LOCAL_FWD).transformDirection(this.bodyPivot.matrixWorld);
-        this._vRFootFwd.copy(this._vLFootFwd);
+        const speedFactor = clamp(state.speed / 16.0, 0.55, 1.0);
+        const reach = (state.wallRunVertical ? 0.44 : 0.42) * speedFactor;
+        const liftPeak = (state.wallRunVertical ? 0.34 : 0.30) * speedFactor;
+
+        const swingL = Math.max(0, cL);
+        const swingR = Math.max(0, cR);
+        const liftL = Math.pow(swingL, 0.85) * liftPeak;
+        const liftR = Math.pow(swingR, 0.85) * liftPeak;
+
+        const fwdOffL = sL * reach;
+        const fwdOffR = sR * reach;
+        const sideOffL = -0.115;
+        const sideOffR = 0.115;
+
+        this.computeWallFoot(world, sideOffL, fwdOffL, liftL, this._vLFootTarget, this._vLFootNormal);
+        this.computeWallFoot(world, sideOffR, fwdOffR, liftR, this._vRFootTarget, this._vRFootNormal);
+
+        // Tight athletic knee poles (-0.22 / +0.22) so knees drive cleanly forward without splaying sideways!
+        this._vLKneePole.set(-0.22, 0.14 + 0.16 * swingL, -0.96);
+        this._vRKneePole.set(0.22, 0.14 + 0.16 * swingR, -0.96);
+
+        // Strict facade sole alignment on stance phase, crisp toe push-off & forefoot strike prep on swing phase
+        alignLeftToSurface = liftL < 0.045;
+        alignRightToSurface = liftR < 0.045;
+        leftFootPoint = liftL >= 0.045 ? clamp(cL * 0.22 - sL * 0.34, -0.28, 0.48) : 0;
+        rightFootPoint = liftR >= 0.045 ? clamp(cR * 0.22 - sR * 0.34, -0.28, 0.48) : 0;
+        leftToeBend = Math.max(0, -sL) * (liftL < 0.08 ? 0.58 : 0.22);
+        rightToeBend = Math.max(0, -sR) * (liftR < 0.08 ? 0.58 : 0.22);
+
+        this._vLFootFwd.copy(this._vWallRunDir);
+        this._vRFootFwd.copy(this._vWallRunDir);
         break;
       }
 
@@ -3093,8 +3394,8 @@ export class ProceduralHeroAnimator {
     this._vLFootTarget.sub(this.root.position);
     this._vRFootTarget.sub(this.root.position);
 
-    const legStiff = state.grounded || state.state === 'wall-running' ? 340 : 210;
-    const legDamp = state.grounded || state.state === 'wall-running' ? 32 : 24;
+    const legStiff = state.grounded || state.state === 'wall-running' ? 360 : 210;
+    const legDamp = state.grounded || state.state === 'wall-running' ? 34 : 24;
 
     this.leftFootTargetSpring.update(this._vLFootTarget, legStiff, legDamp, dt);
     this.rightFootTargetSpring.update(this._vRFootTarget, legStiff, legDamp, dt);
@@ -3125,6 +3426,43 @@ export class ProceduralHeroAnimator {
       rightFootPoint,
       rightToeBend
     );
+  }
+
+  private computeWallFoot(
+    world: SpatialWorldQuery,
+    sideOffset: number,
+    fwdOffset: number,
+    liftHeight: number,
+    outPos: THREE.Vector3,
+    outNormal: THREE.Vector3
+  ): void {
+    const wallN = this._vWallNormal;
+    // Exact base point on smoothed facade contact plane (zero floating / zero clipping!)
+    this._v2
+      .copy(this._vWallContactOrigin)
+      .addScaledVector(this._vWallSideRight, sideOffset)
+      .addScaledVector(this._vWallRunDir, fwdOffset);
+
+    // Individual facade micro-probe conforms each boot cleanly to curved/chamfered/stepped towers
+    const probeBackoff = 0.50;
+    this._vRayOrigin.copy(this._v2).addScaledVector(wallN, probeBackoff);
+    this._vRayDir.copy(wallN).negate();
+    const hit = world.raycastWorld(this._vRayOrigin, this._vRayDir, 0.95);
+
+    if (
+      hit &&
+      hit.distance >= probeBackoff - 0.18 &&
+      hit.distance <= probeBackoff + 0.08 &&
+      hit.normal.dot(wallN) > 0.72
+    ) {
+      outNormal.copy(hit.normal).lerp(wallN, 0.35);
+      if (outNormal.lengthSq() > 1e-5) outNormal.normalize();
+      else outNormal.copy(wallN);
+      outPos.copy(hit.point).addScaledVector(outNormal, FOOT_SOLE_HEIGHT + liftHeight);
+    } else {
+      outNormal.copy(wallN);
+      outPos.copy(this._v2).addScaledVector(wallN, FOOT_SOLE_HEIGHT + liftHeight);
+    }
   }
 
   private computeGroundedFoot(
@@ -3312,6 +3650,17 @@ export class ProceduralHeroAnimator {
       if (this._v2.lengthSq() > 0.01) this._v2.normalize();
       else this._v2.copy(this._v1);
       this._vLookDir.lerpVectors(this._v1, this._v2, 0.35);
+    } else if (state.state === 'wall-running') {
+      // Hero gazes boldly up/ahead along the facade run trajectory blended smoothly with camera direction!
+      this._v1.copy(this._vWallRunDir).addScaledVector(this._vWallNormal, 0.16);
+      if (this._v1.lengthSq() > 1e-5) this._v1.normalize();
+      else this._v1.copy(this._vWallRunDir);
+      if (state.cameraForward.lengthSq() > 0.01) {
+        this._v2.copy(state.cameraForward).normalize();
+        this._vLookDir.lerpVectors(this._v1, this._v2, state.wallRunVertical ? 0.28 : 0.42);
+      } else {
+        this._vLookDir.copy(this._v1);
+      }
     } else if (state.state === 'perching') {
       // Iconic vigilant skyline survey: head lifted looking across Manhattan with gentle panoramic scan
       const horizCamLen = Math.hypot(state.cameraForward.x, state.cameraForward.z);
@@ -3400,6 +3749,10 @@ export class ProceduralHeroAnimator {
     } else if (state.state === 'airborne' && state.gForce < 0.25 && state.altitudeAGL > 45) {
       // Slight heroic wide-eyed apex exhilaration
       baseSquint = -0.14;
+    } else if (state.state === 'wall-running') {
+      // Determined heroic athletic focus squint while sprinting up / carving across skyscraper glass
+      baseSquint = 0.20 + 0.16 * clamp(state.speed / 20, 0, 1);
+      asymSquint = this.wallCornerWhipSmooth * 0.14 * (this.wallRunLeanSmooth < 0 ? -1 : 1);
     } else if (state.state === 'perching') {
       // Vigilant Spider-Man skyline survey: subtle expressive asymmetric mechanical lens focus
       baseSquint = 0.12 + 0.05 * Math.sin(time * 0.9);

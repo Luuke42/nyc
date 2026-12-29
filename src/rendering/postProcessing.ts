@@ -4,6 +4,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import type { LightingState } from '../types';
 
 /** Speed threshold in meters/second above which radial speed FX engage (~72 mph). */
 const SPEED_FX_THRESHOLD_MPS = 32.0;
@@ -35,6 +36,24 @@ const DAY_BLOOM_MIP_TINTS: ReadonlyArray<readonly [number, number, number]> = [
   [1.04, 0.97, 0.91],
   [1.06, 0.96, 0.88],
   [1.08, 0.95, 0.85],
+];
+
+/** Cool misty atmospheric bloom tint per mip for rain, fog, and snow halos. */
+const COOL_WEATHER_BLOOM_MIP_TINTS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.98, 0.995, 1.02],
+  [0.965, 0.99, 1.035],
+  [0.95, 0.985, 1.05],
+  [0.94, 0.98, 1.065],
+  [0.93, 0.975, 1.08],
+];
+
+/** Electric blue-white bloom pop tint per mip during active thunderstorm lightning strikes. */
+const LIGHTNING_BLOOM_MIP_TINTS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.94, 0.98, 1.08],
+  [0.90, 0.97, 1.12],
+  [0.86, 0.95, 1.16],
+  [0.83, 0.94, 1.18],
+  [0.80, 0.92, 1.20],
 ];
 
 /**
@@ -100,6 +119,15 @@ export interface SpeedAndCinematicsUniforms {
   uAoStrength: THREE.IUniform<number>;
   uCasStrength: THREE.IUniform<number>;
   uGradeStrength: THREE.IUniform<number>;
+  uRainIntensity: THREE.IUniform<number>;
+  uRainMood: THREE.IUniform<number>;
+  uSnowMood: THREE.IUniform<number>;
+  uFogHeightDensity: THREE.IUniform<number>;
+  uLightningFlash: THREE.IUniform<number>;
+  uSunVisibility: THREE.IUniform<number>;
+  uShaftCoolMix: THREE.IUniform<number>;
+  uShaftMistBoost: THREE.IUniform<number>;
+  uExposureScale: THREE.IUniform<number>;
 }
 
 /**
@@ -108,13 +136,16 @@ export interface SpeedAndCinematicsUniforms {
  * 2. Real-time 8-tap rotated multi-scale Screen-Space GTAO / Horizon Contact AO from
  *    hardware scene DepthTexture with edge-preserving normal reconstruction & multi-bounce
  *    color preservation (cleanly fades out beyond 420m so horizon/sky stay crystal clear).
- * 3. 12-tap radial sky-occlusion Volumetric Manhattanhenge Sun-Shafts (God-Rays) with
- *    IGN jittering & physical foreground air-column modulation.
+ * 3. Weather-aware 12-tap radial sky-occlusion Volumetric Crepuscular God-Rays with
+ *    IGN jittering, mist/broken-cloud scatter boost, warm-gold to cool-silver palette,
+ *    and clean suppression in heavy opaque overcast or night.
  * 4. High-speed radial motion blur, corner chromatic aberration, and seamless polar
  *    wind-streak speed lines strictly above 32 m/s.
- * 5. Sony/Insomniac Filmic Color Grading (S-curve toe/shoulder, cool-blue shadows vs.
- *    warm golden highlights, neon-safe vibrance).
- * 6. Gentle 35mm optical vignette + aspect-corrected circular VR Comfort Tunneling Vignette.
+ * 5. Ultra-subtle peripheral optical raindrop micro-beads (desktop non-VR ONLY, uvDist > 0.62,
+ *    zero cost when dry) catching live specular neon/sunlight glints.
+ * 6. Dynamic exposure soft-limiting shoulder compression during lightning strikes +
+ *    Weather-aware Sony/Insomniac Filmic Color Grading (Clear, Rain/Storm, Nordic Snow).
+ * 7. Gentle 35mm optical vignette + aspect-corrected circular VR Comfort Tunneling Vignette.
  */
 export const SpeedAndCinematicsShader: {
   name: string;
@@ -144,6 +175,15 @@ export const SpeedAndCinematicsShader: {
     uAoStrength: { value: DEFAULT_AO_STRENGTH },
     uCasStrength: { value: DEFAULT_CAS_STRENGTH },
     uGradeStrength: { value: DEFAULT_GRADE_STRENGTH },
+    uRainIntensity: { value: 0.0 },
+    uRainMood: { value: 0.0 },
+    uSnowMood: { value: 0.0 },
+    uFogHeightDensity: { value: 0.0 },
+    uLightningFlash: { value: 0.0 },
+    uSunVisibility: { value: 1.0 },
+    uShaftCoolMix: { value: 0.0 },
+    uShaftMistBoost: { value: 0.0 },
+    uExposureScale: { value: 1.0 },
   },
 
   vertexShader: /* glsl */ `
@@ -177,6 +217,15 @@ export const SpeedAndCinematicsShader: {
     uniform float uAoStrength;
     uniform float uCasStrength;
     uniform float uGradeStrength;
+    uniform float uRainIntensity;
+    uniform float uRainMood;
+    uniform float uSnowMood;
+    uniform float uFogHeightDensity;
+    uniform float uLightningFlash;
+    uniform float uSunVisibility;
+    uniform float uShaftCoolMix;
+    uniform float uShaftMistBoost;
+    uniform float uExposureScale;
 
     float getLuma(vec3 c) {
       return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -187,6 +236,12 @@ export const SpeedAndCinematicsShader: {
       p *= p + 33.33;
       p *= p + p;
       return fract(p);
+    }
+
+    vec2 hash22(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.xx + p3.yz) * p3.zy);
     }
 
     /**
@@ -324,11 +379,12 @@ export const SpeedAndCinematicsShader: {
     }
 
     /**
-     * 12-tap radial sky-occlusion Volumetric Manhattanhenge Sun-Shafts (God-Rays):
+     * Weather-aware 12-tap radial sky-occlusion Volumetric Crepuscular God-Rays:
      * Marches depth-buffer sky visibility toward the projected 3D sun position so
-     * blazing golden beams slice physically between skyscrapers with zero color bleed.
+     * warm Manhattanhenge beams or cool silver mist/cloud-break shafts slice physically
+     * between skyscrapers with zero color bleed and clean suppression in heavy overcast/night.
      */
-    float computeSunShafts(vec2 uv, float linearZ, float ign) {
+    float computeSunShafts(vec2 uv, float linearZ, float ign, float effectiveIntensity) {
       vec2 toSun = uv - uSunScreenPos;
       float toSunLen = length(toSun);
       float clampedLen = min(toSunLen, 0.65);
@@ -337,6 +393,11 @@ export const SpeedAndCinematicsShader: {
 
       float skyStart = max(uCameraFar * 0.62, 450.0);
       float skyEnd = max(uCameraFar * 0.90, skyStart + 50.0);
+
+      // Mist/fog & broken cloud moisture broaden aerosol forward-scattering & air column glow
+      float mistFactor = clamp(max(uFogHeightDensity, uShaftMistBoost), 0.0, 1.0);
+      float mieFalloff = mix(1.95, 1.48, mistFactor);
+      float decayStep = mix(0.885, 0.912, mistFactor);
 
       vec2 sampleUv = uv - stepUv * ign;
       float illuminationDecay = 1.0;
@@ -358,19 +419,22 @@ export const SpeedAndCinematicsShader: {
         // Aspect-corrected Mie radial falloff concentrates shafts around the solar aureole
         vec2 sunDiff = (clampedUv - uSunScreenPos) * vec2(uAspect, 1.0);
         float sunDist = length(sunDiff);
-        float mieProximity = exp(-sunDist * 1.95);
+        float mieProximity = exp(-sunDist * mieFalloff);
 
         shaftAccum += skyOpen * mieProximity * illuminationDecay;
-        illuminationDecay *= 0.885;
+        illuminationDecay *= decayStep;
       }
 
       // Smooth radial envelope across widescreen + physical air-column depth weighting
       float pixelSunDist = length((uv - uSunScreenPos) * vec2(uAspect, 1.0));
-      float radialEnvelope = exp(-pixelSunDist * 0.95);
-      float airColumn = mix(0.28, 1.0, smoothstep(3.0, 140.0, linearZ));
-      float rawShaft = (shaftAccum * 0.285) * uSunIntensity * airColumn * radialEnvelope;
-      // Soft knee compression keeps golden shafts luminous without white clipping
-      return rawShaft / (1.0 + rawShaft * 0.65);
+      float radialEnvelope = exp(-pixelSunDist * mix(0.95, 0.76, mistFactor));
+      float airEnd = mix(140.0, 68.0, mistFactor);
+      float airFloor = mix(0.28, 0.42, mistFactor);
+      float airColumn = mix(airFloor, 1.0, smoothstep(3.0, airEnd, linearZ));
+      float scatterGain = 1.0 + clamp(uShaftMistBoost, 0.0, 1.0) * 0.48 + clamp(uFogHeightDensity, 0.0, 1.0) * 0.28;
+      float rawShaft = (shaftAccum * 0.285) * effectiveIntensity * scatterGain * airColumn * radialEnvelope;
+      // Soft knee compression keeps golden/silver shafts luminous without white clipping
+      return rawShaft / (1.0 + rawShaft * mix(0.65, 0.82, mistFactor));
     }
 
     /**
@@ -391,11 +455,11 @@ export const SpeedAndCinematicsShader: {
       float lW = max(getLuma(colW), 0.0);
 
       // Perceptual [0..1) compression prevents negative ringing beside bright HDR speculars/neon
-      float pC = sqrt(lC / (1.0 + lC));
-      float pN = sqrt(lN / (1.0 + lN));
-      float pS = sqrt(lS / (1.0 + lS));
-      float pE = sqrt(lE / (1.0 + lE));
-      float pW = sqrt(lW / (1.0 + lW));
+      float pC = sqrt(max(lC / (1.0 + lC), 0.0));
+      float pN = sqrt(max(lN / (1.0 + lN), 0.0));
+      float pS = sqrt(max(lS / (1.0 + lS), 0.0));
+      float pE = sqrt(max(lE / (1.0 + lE), 0.0));
+      float pW = sqrt(max(lW / (1.0 + lW), 0.0));
 
       float minP = min(pC, min(min(pN, pS), min(pE, pW)));
       float maxP = max(pC, max(max(pN, pS), max(pE, pW)));
@@ -403,7 +467,7 @@ export const SpeedAndCinematicsShader: {
       // Adaptive contrast lobe attenuates automatically on high-contrast silhouette edges
       float dMin = minP;
       float dMax = max(1.0 - maxP, 0.0001);
-      float amp = sqrt(clamp(min(dMin, dMax) / max(maxP, 0.0001), 0.0, 1.0));
+      float amp = sqrt(max(clamp(min(dMin, dMax) / max(maxP, 0.0001), 0.0, 1.0), 0.0));
       float w = -amp * mix(0.06, 0.165, clamp(strength, 0.0, 1.0));
 
       float invNorm = 1.0 / max(1.0 + 4.0 * w, 0.25);
@@ -420,41 +484,173 @@ export const SpeedAndCinematicsShader: {
     }
 
     /**
-     * Sony / Insomniac PS5 Filmic Color Grading (pre-ACES linear HDR space):
-     * - Subtle filmic S-curve toe/shoulder contrast for crisp shadow depth & bright highlights.
-     * - Cool slate-blue shadow split-tone vs. warm golden highlight split-tone.
-     * - Neon-safe selective vibrance that enriches architecture & suit without clipping.
+     * Dynamic Exposure & Lightning Strike Soft-Limiting (pre-grade linear HDR):
+     * Applies smooth weather exposure calibration and hyperbolic highlight shoulder
+     * compression during uLightningFlash > 0.05 so storm clouds and skyscraper silhouettes
+     * stay razor-dramatic without clipping to flat harsh white.
+     */
+    vec3 applyDynamicExposure(vec3 col) {
+      vec3 safeCol = max(col, vec3(0.0)) * uExposureScale;
+
+      if (uLightningFlash > 0.05) {
+        float flashAmt = smoothstep(0.05, 1.0, clamp(uLightningFlash, 0.0, 1.0));
+        float fLuma = getLuma(safeCol);
+        float autoDuck = 1.0 - 0.14 * flashAmt;
+        float scaledLuma = fLuma * autoDuck;
+        float knee = mix(1.22, 0.76, flashAmt);
+        float excess = max(scaledLuma - knee, 0.0);
+        float compressedLuma = knee + excess / (1.0 + excess * (0.44 * flashAmt));
+        float targetLuma = scaledLuma > knee ? compressedLuma : scaledLuma;
+        float lumaRatio = fLuma > 1e-5 ? (targetLuma / fLuma) : autoDuck;
+        safeCol *= lumaRatio;
+
+        // Subtle electric blue-white pop in storm highlights while keeping dark building silhouettes crisp
+        float flashHighlightMask = smoothstep(0.18, 1.35, targetLuma);
+        vec3 electricTint = mix(vec3(1.0), vec3(0.90, 0.97, 1.13), flashAmt * flashHighlightMask * 0.56);
+        safeCol *= electricTint;
+      }
+
+      return safeCol;
+    }
+
+    /**
+     * Weather-Aware Sony / Insomniac PS5 Filmic Color Grading (pre-ACES linear HDR space):
+     * - Clear / Golden Hour / Midday: rich cool-cobalt shadows vs. golden sunlit highlights.
+     * - Rain / Overcast / Thunderstorm (uRainMood): sleek cool-slate atmospheric contrast
+     *   with vivid protected neon & warm window highlights.
+     * - Snow (uSnowMood): crisp Nordic-NYC icy silver-blue shadows + clean unclipped snow highlights.
      */
     vec3 applyFilmicGrade(vec3 col, float nightFactor, float strength) {
       vec3 safeCol = max(col, vec3(0.0));
       float luma = getLuma(safeCol);
 
-      // 1. Filmic toe & midtone contrast S-curve (complements OutputPass ACES Filmic shoulder)
-      float toeShoulder = mix(0.925, 1.048, smoothstep(0.018, 0.52, luma));
+      // Normalize weather mood weights safely so Clear / Rain / Snow blend smoothly
+      float rainM = clamp(uRainMood, 0.0, 1.0);
+      float snowM = clamp(uSnowMood, 0.0, 1.0);
+      float weatherSum = rainM + snowM;
+      if (weatherSum > 1.0) {
+        rainM /= weatherSum;
+        snowM /= weatherSum;
+      }
+
+      // 1. Weather-calibrated filmic toe & midtone contrast S-curve
+      float toeGain = 0.925 + (0.892 - 0.925) * rainM + (0.948 - 0.925) * snowM;
+      float midGain = 1.048 + (1.066 - 1.048) * rainM + (1.024 - 1.048) * snowM;
+      float toeShoulder = mix(toeGain, midGain, smoothstep(0.018, 0.52, luma));
       // Softly preserve very high HDR specular headroom above 1.2
       float hdrPreserve = mix(toeShoulder, 1.015, smoothstep(1.1, 3.0, luma));
+      // Gentle snow highlight roll-off keeps bright rooftops & Central Park drifts clean and unclipped
+      if (snowM > 0.01 && luma > 0.72) {
+        float snowExcess = luma - 0.72;
+        float snowRoll = 1.0 / (1.0 + snowExcess * 0.14 * snowM);
+        hdrPreserve *= mix(1.0, snowRoll, smoothstep(0.72, 1.65, luma));
+      }
       vec3 graded = safeCol * hdrPreserve;
 
-      // 2. Insomniac cool-blue shadows vs. warm golden highlights split-toning
+      // Protect vivid Times Square neon & warm glowing windows from cool rain/overcast desaturation
+      float maxPre = max(graded.r, max(graded.g, graded.b));
+      float minPre = min(graded.r, min(graded.g, graded.b));
+      float preSat = (maxPre - minPre) / max(maxPre, 0.0001);
+      float warmth = clamp((graded.r - graded.b) / max(maxPre, 0.05), 0.0, 1.0);
+      float neonProtect = smoothstep(0.32, 0.95, luma) * smoothstep(0.22, 0.65, max(preSat, warmth * 0.85));
+
+      // 2. Weather-aware split-toning (Clear Insomniac gold/cobalt, Rain cool-slate + vivid neon, Snow icy silver-blue)
       float shadowMask = 1.0 - smoothstep(0.025, 0.34, luma);
       float highlightMask = smoothstep(0.24, 1.15, luma) * (1.0 - smoothstep(4.0, 10.0, luma) * 0.45);
 
-      vec3 shadowTint = mix(vec3(0.925, 0.968, 1.075), vec3(0.905, 0.958, 1.095), nightFactor);
-      vec3 highlightTint = mix(vec3(1.048, 1.010, 0.945), vec3(1.018, 1.005, 1.000), nightFactor);
+      vec3 clearShadow = mix(vec3(0.925, 0.968, 1.075), vec3(0.905, 0.958, 1.095), nightFactor);
+      vec3 clearHighlight = mix(vec3(1.048, 1.010, 0.945), vec3(1.018, 1.005, 1.000), nightFactor);
 
-      vec3 splitTint = mix(vec3(1.0), shadowTint, shadowMask * 0.56);
-      splitTint *= mix(vec3(1.0), highlightTint, highlightMask * 0.54);
+      vec3 rainShadow = mix(vec3(0.875, 0.955, 1.095), vec3(0.860, 0.942, 1.115), nightFactor);
+      vec3 rainHighlightBase = mix(vec3(0.965, 1.005, 1.055), vec3(0.985, 1.008, 1.030), nightFactor);
+      vec3 rainHighlight = mix(rainHighlightBase, vec3(1.035, 1.012, 0.975), neonProtect * 0.82);
+
+      vec3 snowShadow = mix(vec3(0.885, 0.965, 1.105), vec3(0.875, 0.955, 1.115), nightFactor);
+      vec3 snowHighlight = vec3(1.005, 1.012, 1.022);
+
+      vec3 shadowTint = clearShadow + (rainShadow - clearShadow) * rainM + (snowShadow - clearShadow) * snowM;
+      vec3 highlightTint = clearHighlight + (rainHighlight - clearHighlight) * rainM + (snowHighlight - clearHighlight) * snowM;
+
+      float shadowWeight = 0.56 + 0.12 * rainM + 0.10 * snowM;
+      float highlightWeight = 0.54 + 0.06 * rainM - 0.12 * snowM;
+
+      vec3 splitTint = mix(vec3(1.0), shadowTint, shadowMask * shadowWeight);
+      splitTint *= mix(vec3(1.0), highlightTint, highlightMask * highlightWeight);
       graded *= splitTint;
 
-      // 3. Selective filmic vibrance (boosts mid-saturation architecture/suit, spares neon peaks)
+      // 3. Selective weather-aware filmic vibrance (spares neon peaks & keeps snow pristine)
       float gLuma = getLuma(graded);
       float maxC = max(graded.r, max(graded.g, graded.b));
       float minC = min(graded.r, min(graded.g, graded.b));
       float sat = (maxC - minC) / max(maxC, 0.0001);
-      float vibBoost = 1.0 + 0.115 * (1.0 - sat) * (1.0 - 0.35 * nightFactor);
+      float baseVib = 0.115 * (1.0 - sat) * (1.0 - 0.35 * nightFactor);
+      float rainMoodSat = (-0.065 * (1.0 - neonProtect) + 0.125 * neonProtect) * rainM;
+      float snowMoodSat = -0.048 * smoothstep(0.35, 0.95, gLuma) * snowM;
+      float vibBoost = clamp(1.0 + baseVib + rainMoodSat + snowMoodSat, 0.82, 1.28);
       graded = max(mix(vec3(gLuma), graded, vibBoost), vec3(0.0));
 
       return mix(safeCol, graded, clamp(strength, 0.0, 1.0));
+    }
+
+    /**
+     * Single-layer procedural cinema-lens raindrop micro-bead evaluator (desktop non-VR ONLY).
+     * Returns vec3(refractOffsetX, refractOffsetY, specGlintMask) with strict interior cell
+     * containment (zero boundary popping) and downward gravity slide.
+     */
+    vec3 raindropBeadLayer(vec2 uv, float aspect, float time, float scale, float speed, float seed) {
+      vec2 grid = vec2(scale * aspect, scale * 0.44);
+      vec2 st = uv * grid;
+
+      float colId = floor(st.x);
+      vec2 colRand = hash22(vec2(colId + seed, seed * 1.37 + 7.1));
+      float colSpeed = speed * (0.72 + colRand.x * 0.64);
+
+      // Adding time to st.y moves cell features smoothly downward in screen UV space
+      st.y += time * colSpeed + colRand.y * 19.7;
+
+      vec2 cellId = floor(st);
+      vec2 cellUv = fract(st) - 0.5;
+      vec2 rnd = hash22(cellId + vec2(seed * 3.1, seed * 7.7));
+
+      // Keep peripheral droplets sparse & ultra-clean (~38% active cells)
+      float activeDrop = smoothstep(0.58, 0.74, rnd.x);
+      vec3 outDrop = vec3(0.0);
+
+      if (activeDrop > 0.001) {
+        float wiggle = sin(time * (0.85 + rnd.y * 0.65) + rnd.x * 6.2831853) * 0.045;
+        float dropX = (rnd.y - 0.5) * 0.50 + wiggle;
+        float dropY = (fract(rnd.y * 7.31 + rnd.x * 3.17) - 0.5) * 0.22;
+
+        vec2 d = cellUv - vec2(dropX, dropY);
+        vec2 oval = vec2(d.x, d.y * 1.95);
+        float dropRadius = mix(0.07, 0.125, fract(rnd.x * 13.7));
+        float dist = sqrt(max(dot(oval, oval), 1e-8));
+        float mainMask = smoothstep(dropRadius, dropRadius * 0.26, dist);
+
+        // Faint miniature trailing micro-bead just above the sliding droplet
+        vec2 trailD = vec2(d.x * 1.35, (d.y - 0.095) * 2.4);
+        float trailDist = sqrt(max(dot(trailD, trailD), 1e-8));
+        float trailMask = smoothstep(dropRadius * 0.44, dropRadius * 0.10, trailDist) * 0.45;
+
+        float mask = clamp(mainMask + trailMask, 0.0, 1.0) * activeDrop;
+        if (mask > 0.001) {
+          float safeRadius = max(dropRadius, 0.01);
+          vec2 refractDir = oval / safeRadius;
+          vec2 refractOffset = vec2(-refractDir.x / max(aspect, 0.5), -refractDir.y) * (mainMask * activeDrop * 0.0048);
+
+          // Crisp convex lower-rim crescent + upper micro-pinpoint specular glint
+          float rimRing = smoothstep(dropRadius * 0.34, dropRadius * 0.88, dist) * mainMask;
+          float lowerCrescent = smoothstep(-0.15, 0.68, -oval.y / safeRadius);
+          vec2 pinD = oval - vec2(-dropRadius * 0.22, dropRadius * 0.32);
+          float pinDist = sqrt(max(dot(pinD, pinD), 1e-8));
+          float upperPinpoint = smoothstep(dropRadius * 0.52, 0.0, pinDist);
+          float glint = (rimRing * lowerCrescent * 0.85 + upperPinpoint * 0.62 + trailMask * 0.28) * activeDrop;
+
+          outDrop = vec3(refractOffset, glint);
+        }
+      }
+
+      return outDrop;
     }
 
     /**
@@ -545,7 +741,8 @@ export const SpeedAndCinematicsShader: {
           float baseLuma = getLuma(color);
           float emissiveProtect = smoothstep(0.85, 2.40, baseLuma);
           float nightSoften = mix(1.0, 0.74, uNightFactor);
-          float aoWeight = clamp(uAoStrength * aoFade * nightSoften * (1.0 - emissiveProtect * 0.78), 0.0, 1.0);
+          float fogSoften = mix(1.0, 0.80, clamp(uFogHeightDensity, 0.0, 1.0));
+          float aoWeight = clamp(uAoStrength * aoFade * nightSoften * fogSoften * (1.0 - emissiveProtect * 0.78), 0.0, 1.0);
           float vis = mix(1.0, rawVis, aoWeight);
 
           vec3 albedoApprox = clamp(color / max(1.0 + baseLuma, 1.0), vec3(0.05), vec3(0.85));
@@ -554,17 +751,30 @@ export const SpeedAndCinematicsShader: {
         }
       }
 
-      // 4. 12-Tap Volumetric Manhattanhenge Crepuscular Sun-Shafts (God-Rays)
+      // 4. Weather-Aware 12-Tap Volumetric Crepuscular Sun-Shafts (God-Rays)
       vec3 shaftAdded = vec3(0.0);
-      if (uHasDepth > 0.5 && uSunIntensity > 0.002) {
-        float shaft = computeSunShafts(vUv, linearZ, ign);
+      float nightSuppress = 1.0 - smoothstep(0.62, 0.96, uNightFactor);
+      float cloudSuppress = smoothstep(0.06, 0.28, uSunVisibility);
+      float effectiveSunIntensity = uSunIntensity * clamp(uSunVisibility, 0.0, 1.0) * cloudSuppress * nightSuppress;
+      if (uHasDepth > 0.5 && effectiveSunIntensity > 0.002) {
+        float shaft = computeSunShafts(vUv, linearZ, ign, effectiveSunIntensity);
         if (shaft > 0.0005) {
-          // Full blazing beams slicing across shadowed skyscrapers & streets; ultra-subtle over open sky
-          // so the atmospheric sky dome retains deep cobalt-to-amber richness without double-Mie washout
-          float canyonBoost = mix(1.0, 0.14, isSkyCenter);
-          vec3 outerGold = uSunColor * vec3(1.08, 0.86, 0.64);
-          vec3 coreGold = uSunColor * 1.35;
-          vec3 shaftColor = mix(outerGold, coreGold, clamp(shaft, 0.0, 1.0));
+          // Full beams slicing across shadowed skyscrapers & streets; subtle over open sky
+          // so the atmospheric sky dome retains deep cobalt-to-amber richness without washout
+          float canyonBoost = mix(1.0, mix(0.14, 0.24, clamp(uFogHeightDensity, 0.0, 1.0)), isSkyCenter);
+          vec3 outerWarm = uSunColor * vec3(1.08, 0.86, 0.64);
+          vec3 coreWarm = uSunColor * 1.35;
+
+          // Cool silver-mist shaft palette for Dawn / Partly-Cloudy / Fog sunbreaks
+          float sunLuma = max(getLuma(uSunColor), 0.15);
+          vec3 silverBase = mix(uSunColor, vec3(sunLuma) * vec3(0.86, 0.94, 1.12), 0.62);
+          vec3 outerCool = silverBase * vec3(0.84, 0.95, 1.14);
+          vec3 coreCool = mix(uSunColor, vec3(sunLuma) * vec3(0.98, 1.02, 1.10), 0.45) * 1.24;
+
+          float coolMix = clamp(uShaftCoolMix, 0.0, 1.0);
+          vec3 outerTint = mix(outerWarm, outerCool, coolMix);
+          vec3 coreTint = mix(coreWarm, coreCool, coolMix);
+          vec3 shaftColor = mix(outerTint, coreTint, clamp(shaft, 0.0, 1.0));
           shaftAdded = shaftColor * (shaft * 0.66 * canyonBoost);
           color += shaftAdded;
         }
@@ -621,18 +831,54 @@ export const SpeedAndCinematicsShader: {
         }
       }
 
-      // 6. Sony / Insomniac Filmic Color Grading (pre-ACES linear HDR space)
+      // 6. Ultra-Subtle Peripheral Optical Raindrop Glints (desktop non-VR ONLY, zero cost when dry!)
+      //    Strictly confined to outer periphery (uvDist > 0.62 -> >= 75% central vision 100% crystal clear!)
+      if (uRainIntensity > 0.20 && uVrComfort < 0.01) {
+        float rainEngage = smoothstep(0.25, 0.72, uRainIntensity);
+        float periphMask = smoothstep(0.62, 1.08, uvDist);
+        float dropMask = rainEngage * periphMask;
+        if (dropMask > 0.001) {
+          vec3 beadA = raindropBeadLayer(vUv, uAspect, uTime, 13.5, 0.28, 1.7);
+          vec3 beadB = raindropBeadLayer(vUv, uAspect, uTime, 22.0, 0.22, 13.3);
+          vec2 refractOffset = (beadA.xy + beadB.xy * 0.65) * dropMask;
+          float glintAmt = clamp((beadA.z + beadB.z * 0.68) * dropMask, 0.0, 1.0);
+
+          float offsetMag = abs(refractOffset.x) + abs(refractOffset.y);
+          if (offsetMag > 1e-5 || glintAmt > 0.001) {
+            vec2 refractedUv = clamp(vUv + refractOffset, vec2(0.001), vec2(0.999));
+            vec3 refractedRaw = clamp(texture2D(tDiffuse, refractedUv).rgb, vec3(0.0), vec3(16.0));
+            vec3 refractedCol = refractedRaw * aoTintFactor + shaftAdded;
+            float refractBlend = clamp(offsetMag * 120.0, 0.0, 0.52) * dropMask;
+            color = mix(color, refractedCol * 1.04, refractBlend);
+
+            // Specular micro-glint picks up Manhattan neon/window glow + sunlight/lightning
+            float localLuma = getLuma(refractedCol);
+            vec3 neonPickup = refractedCol / max(localLuma, 0.25);
+            vec3 skySpec = mix(uSunColor * 0.52 + vec3(0.45, 0.54, 0.68), vec3(0.56, 0.76, 1.02), uNightFactor);
+            vec3 flashSpec = vec3(0.85, 0.94, 1.15) * (clamp(uLightningFlash, 0.0, 1.0) * 0.92);
+            vec3 glintTint = mix(skySpec, neonPickup * 0.92 + skySpec * 0.35, smoothstep(0.25, 1.4, localLuma)) + flashSpec;
+            color += glintTint * (glintAmt * (0.14 + 0.12 * smoothstep(0.15, 1.2, localLuma)));
+          }
+        }
+      }
+
+      // 7. Dynamic Exposure & Lightning Strike Soft-Limiting + Weather-Aware Filmic Color Grading
+      color = applyDynamicExposure(color);
       if (uGradeStrength > 0.001) {
         color = applyFilmicGrade(color, uNightFactor, uGradeStrength);
       }
 
-      // 7. Subtle optical 35mm filmic vignette (calibrated in linear HDR space)
+      // 8. Subtle optical 35mm filmic vignette (calibrated in linear HDR space)
       float filmicFalloff = smoothstep(0.55, 1.55, uvDist);
-      float filmicStrength = 0.22 + 0.08 * uNightFactor + 0.10 * uDiveAmount * uSpeedFactor;
+      float filmicStrength = clamp(
+        0.22 + 0.08 * uNightFactor + 0.10 * uDiveAmount * uSpeedFactor + 0.04 * uRainMood - 0.05 * uSnowMood,
+        0.14,
+        0.44
+      );
       float filmicVignette = 1.0 - filmicFalloff * filmicFalloff * filmicStrength;
       color *= filmicVignette;
 
-      // 8. Smooth circular VR Comfort Tunneling Vignette (diagonal-normalized true circle:
+      // 9. Smooth circular VR Comfort Tunneling Vignette (diagonal-normalized true circle:
       //    keeps central >= 72% of viewport crystal clear & unobstructed even at max comfort
       //    while feathering only the peripheral rim gently dark to prevent VR motion sickness)
       if (uVrComfort > 0.0005) {
@@ -737,6 +983,15 @@ export class PostProcessingPipeline {
   private uAoStrength: THREE.IUniform<number> | null = null;
   private uCasStrength: THREE.IUniform<number> | null = null;
   private uGradeStrength: THREE.IUniform<number> | null = null;
+  private uRainIntensity: THREE.IUniform<number> | null = null;
+  private uRainMood: THREE.IUniform<number> | null = null;
+  private uSnowMood: THREE.IUniform<number> | null = null;
+  private uFogHeightDensity: THREE.IUniform<number> | null = null;
+  private uLightningFlash: THREE.IUniform<number> | null = null;
+  private uSunVisibility: THREE.IUniform<number> | null = null;
+  private uShaftCoolMix: THREE.IUniform<number> | null = null;
+  private uShaftMistBoost: THREE.IUniform<number> | null = null;
+  private uExposureScale: THREE.IUniform<number> | null = null;
   private tDepth: THREE.IUniform<THREE.Texture | null> | null = null;
 
   // Preallocated scratch vectors & colors (zero per-frame GC pressure)
@@ -768,6 +1023,29 @@ export class PostProcessingPipeline {
   private smoothedDive = 0;
   private smoothedNight = 0;
   private smoothedVrComfort = 0;
+
+  // Live weather & atmospheric lighting targets + smoothed values (zero per-frame allocations)
+  private targetRainIntensity = 0.0;
+  private targetSnowIntensity = 0.0;
+  private targetRainMood = 0.0;
+  private targetSnowMood = 0.0;
+  private targetFogHeightDensity = 0.0;
+  private targetLightningFlash = 0.0;
+  private targetSunVisibility = 1.0;
+  private targetShaftCoolMix = 0.0;
+  private targetShaftMistBoost = 0.0;
+  private targetExposureScale = 1.0;
+
+  private smoothedRainIntensity = 0.0;
+  private smoothedSnowIntensity = 0.0;
+  private smoothedRainMood = 0.0;
+  private smoothedSnowMood = 0.0;
+  private smoothedFogHeightDensity = 0.0;
+  private smoothedLightningFlash = 0.0;
+  private smoothedSunVisibility = 1.0;
+  private smoothedShaftCoolMix = 0.0;
+  private smoothedShaftMistBoost = 0.0;
+  private smoothedExposureScale = 1.0;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -993,11 +1271,29 @@ export class PostProcessingPipeline {
     this.uAoStrength = uniforms.uAoStrength;
     this.uCasStrength = uniforms.uCasStrength;
     this.uGradeStrength = uniforms.uGradeStrength;
+    this.uRainIntensity = uniforms.uRainIntensity;
+    this.uRainMood = uniforms.uRainMood;
+    this.uSnowMood = uniforms.uSnowMood;
+    this.uFogHeightDensity = uniforms.uFogHeightDensity;
+    this.uLightningFlash = uniforms.uLightningFlash;
+    this.uSunVisibility = uniforms.uSunVisibility;
+    this.uShaftCoolMix = uniforms.uShaftCoolMix;
+    this.uShaftMistBoost = uniforms.uShaftMistBoost;
+    this.uExposureScale = uniforms.uExposureScale;
 
     this.uAspect.value = width / height;
     this.uAoStrength.value = DEFAULT_AO_STRENGTH;
     this.uCasStrength.value = DEFAULT_CAS_STRENGTH;
     this.uGradeStrength.value = DEFAULT_GRADE_STRENGTH;
+    this.uRainIntensity.value = this.smoothedRainIntensity;
+    this.uRainMood.value = this.smoothedRainMood;
+    this.uSnowMood.value = this.smoothedSnowMood;
+    this.uFogHeightDensity.value = this.smoothedFogHeightDensity;
+    this.uLightningFlash.value = this.smoothedLightningFlash;
+    this.uSunVisibility.value = this.smoothedSunVisibility;
+    this.uShaftCoolMix.value = this.smoothedShaftCoolMix;
+    this.uShaftMistBoost.value = this.smoothedShaftMistBoost;
+    this.uExposureScale.value = this.smoothedExposureScale;
 
     // 4. ACES Filmic tone mapping + sRGB OETF final pass
     const outputPass = new OutputPass();
@@ -1055,6 +1351,15 @@ export class PostProcessingPipeline {
     this.uAoStrength = null;
     this.uCasStrength = null;
     this.uGradeStrength = null;
+    this.uRainIntensity = null;
+    this.uRainMood = null;
+    this.uSnowMood = null;
+    this.uFogHeightDensity = null;
+    this.uLightningFlash = null;
+    this.uSunVisibility = null;
+    this.uShaftCoolMix = null;
+    this.uShaftMistBoost = null;
+    this.uExposureScale = null;
   }
 
   setCamera(camera: THREE.PerspectiveCamera): void {
@@ -1085,6 +1390,243 @@ export class PostProcessingPipeline {
     this.sunShaftIntensity = safeIntensity;
     if (color) {
       this.sunShaftColor.copy(color);
+    }
+  }
+
+  /**
+   * Feeds live weather & atmospheric lighting state directly with zero heap allocations.
+   * Controls weather-aware crepuscular god-rays, filmic weather grading (Clear / Rain / Snow),
+   * humid optical bloom halos, peripheral optical raindrop micro-beads (desktop non-VR only),
+   * and lightning strike dynamic exposure soft-limiting.
+   */
+  setWeatherAtmosphere(
+    rainIntensity: number,
+    snowIntensity: number,
+    fogHeightDensity: number,
+    lightningFlash: number,
+    weatherGradeMix: number,
+    exposureOffset = 0.0
+  ): void {
+    const r = clamp01(rainIntensity);
+    const s = clamp01(snowIntensity);
+    const f = clamp01(fogHeightDensity);
+    const l = clamp01(lightningFlash);
+    const g = clamp01(weatherGradeMix);
+
+    this.targetRainIntensity = r;
+    this.targetSnowIntensity = s;
+    this.targetFogHeightDensity = f;
+    this.targetLightningFlash = l;
+
+    // Partition atmospheric grading mood cleanly between cool-slate Rain/Storm vs Nordic Snow
+    const snowShare = s > 0.001 ? clamp01(s / Math.max(s + r, 0.001)) : 0.0;
+    const effectiveGrade = clamp01(Math.max(g, r * 0.85, s * 0.85, f * 0.45, l * 0.5));
+    this.targetSnowMood = clamp01(effectiveGrade * snowShare);
+    this.targetRainMood = clamp01(effectiveGrade * (1.0 - snowShare * 0.92));
+
+    // Suppress crepuscular god-rays cleanly during heavy rain/overcast; enrich in mist & broken clouds
+    const inferredOcclusion = clamp01(Math.max(r * 1.15, s * 0.9, Math.max(0.0, g - 0.45) * 1.45));
+    this.targetSunVisibility = clampRange(1.0 - inferredOcclusion * 0.92, 0.04, 1.0);
+    this.targetShaftCoolMix = clamp01(f * 0.72 + s * 0.85 + g * 0.45);
+    this.targetShaftMistBoost = clamp01(f * 0.88 + Math.sin(g * Math.PI) * 0.45);
+
+    const safeEv = Number.isFinite(exposureOffset) ? clampRange(exposureOffset, -1.2, 1.2) : 0.0;
+    this.targetExposureScale = clampRange(Math.pow(2.0, safeEv), 0.55, 1.65);
+  }
+
+  /**
+   * Synchronizes all weather-aware post-processing parameters directly from the live
+   * `LightingState` produced by `SkyAndAtmosphere` with zero per-frame heap allocations.
+   */
+  updateFromLighting(lighting: LightingState): void {
+    const preset = lighting.preset;
+    const weather = lighting.weather;
+
+    const isGolden = preset === 'golden-hour';
+    const isDawn = preset === 'dawn';
+    const isMidday = preset === 'midday';
+    const isNight = preset === 'neon-rain-night' || lighting.nightEmissive >= 0.85;
+
+    const rain = clamp01(
+      lighting.rainIntensity !== undefined
+        ? lighting.rainIntensity
+        : weather === 'thunderstorm'
+          ? 0.95
+          : weather === 'rain'
+            ? 0.72
+            : 0.0
+    );
+    const snow = clamp01(
+      lighting.snowIntensity !== undefined
+        ? lighting.snowIntensity
+        : weather === 'snow'
+          ? 0.75
+          : 0.0
+    );
+    const snowCover = clamp01(
+      lighting.snowCover !== undefined ? lighting.snowCover : weather === 'snow' ? 0.7 : 0.0
+    );
+    const lightning = clamp01(lighting.lightningFlash ?? 0.0);
+
+    let fogHeight: number;
+    if (lighting.fogHeightDensity !== undefined) {
+      fogHeight = clamp01(lighting.fogHeightDensity);
+    } else if (weather === 'fog') {
+      fogHeight = 0.85;
+    } else if (weather === 'thunderstorm') {
+      fogHeight = 0.65;
+    } else if (weather === 'rain') {
+      fogHeight = 0.5;
+    } else if (weather === 'snow') {
+      fogHeight = 0.45;
+    } else if (weather === 'overcast') {
+      fogHeight = 0.3;
+    } else if (weather === 'partly-cloudy') {
+      fogHeight = 0.15;
+    } else if (weather === 'clear') {
+      fogHeight = 0.05;
+    } else {
+      fogHeight = clamp01((lighting.fogDensity - 0.00009) / 0.00045);
+    }
+
+    let cloudCoverage: number;
+    if (lighting.cloudCoverage !== undefined) {
+      cloudCoverage = clamp01(lighting.cloudCoverage);
+    } else if (weather === 'thunderstorm') {
+      cloudCoverage = 0.96;
+    } else if (weather === 'overcast') {
+      cloudCoverage = 0.92;
+    } else if (weather === 'rain') {
+      cloudCoverage = 0.9;
+    } else if (weather === 'snow') {
+      cloudCoverage = 0.8;
+    } else if (weather === 'fog') {
+      cloudCoverage = 0.65;
+    } else if (weather === 'partly-cloudy') {
+      cloudCoverage = 0.55;
+    } else {
+      cloudCoverage = 0.35;
+    }
+
+    let sunVis: number;
+    if (lighting.sunVisibility !== undefined) {
+      sunVis = clamp01(lighting.sunVisibility);
+    } else if (weather === 'clear') {
+      sunVis = 1.0;
+    } else if (weather === 'partly-cloudy') {
+      sunVis = 0.82;
+    } else if (weather === 'fog') {
+      sunVis = 0.58;
+    } else if (weather === 'snow') {
+      sunVis = 0.32;
+    } else if (weather === 'overcast') {
+      sunVis = 0.1;
+    } else if (weather === 'rain') {
+      sunVis = 0.08;
+    } else if (weather === 'thunderstorm') {
+      sunVis = 0.04;
+    } else {
+      sunVis = clamp01(1.0 - smoothstepJS(0.62, 0.96, cloudCoverage) * 0.88);
+    }
+    if (isNight) {
+      sunVis = 0.0;
+    }
+
+    // Weather-calibrated filmic grading moods
+    let rainMood = 0.0;
+    let snowMood = 0.0;
+    if (weather === 'clear') {
+      rainMood = clamp01(rain * 0.9);
+      snowMood = clamp01(snow * 0.9);
+    } else if (weather === 'partly-cloudy') {
+      rainMood = Math.max(0.18, rain * 0.9);
+      snowMood = clamp01(snow * 0.9);
+    } else if (weather === 'fog') {
+      rainMood = Math.max(0.42, fogHeight * 0.58, rain * 0.9);
+      snowMood = clamp01(snow * 0.85);
+    } else if (weather === 'overcast') {
+      rainMood = Math.max(0.76, rain);
+      snowMood = clamp01(snow * 0.85);
+    } else if (weather === 'rain') {
+      rainMood = Math.max(0.84, rain);
+      snowMood = 0.0;
+    } else if (weather === 'thunderstorm') {
+      rainMood = 1.0;
+      snowMood = 0.0;
+    } else if (weather === 'snow') {
+      snowMood = Math.max(0.82, snow, snowCover * 0.9);
+      rainMood = 0.08;
+    } else {
+      const snowAmount = Math.max(snow, snowCover * 0.85);
+      const rainAmount = Math.max(
+        rain,
+        lightning * 0.85,
+        smoothstepJS(0.68, 0.94, cloudCoverage) * 0.72
+      );
+      if (snowAmount >= 0.05 || rainAmount >= 0.05) {
+        const snowShare = snowAmount > 0.001 ? clamp01(snowAmount / Math.max(snowAmount + rainAmount, 0.001)) : 0.0;
+        const mag = clamp01(Math.max(snowAmount, rainAmount));
+        snowMood = mag * snowShare;
+        rainMood = mag * (1.0 - snowShare * 0.92);
+      }
+    }
+
+    // Weather-aware crepuscular sun-shaft color shift & atmospheric mist/cloud scatter boost
+    const baseCool = isGolden ? 0.0 : isMidday ? 0.14 : isDawn ? 0.56 : 0.85;
+    let weatherCoolAdd = 0.0;
+    if (weather === 'partly-cloudy') {
+      weatherCoolAdd = isGolden ? 0.22 : 0.42;
+    } else if (weather === 'fog') {
+      weatherCoolAdd = isGolden ? 0.36 : 0.62;
+    } else if (weather === 'snow') {
+      weatherCoolAdd = 0.72;
+    } else if (weather === 'overcast' || weather === 'rain' || weather === 'thunderstorm') {
+      weatherCoolAdd = 0.65;
+    }
+    const shaftCoolMix = clamp01(
+      baseCool + weatherCoolAdd + fogHeight * (isGolden ? 0.24 : 0.35) + snowMood * 0.45
+    );
+
+    const brokenClouds =
+      smoothstepJS(0.32, 0.56, cloudCoverage) * (1.0 - smoothstepJS(0.76, 0.96, cloudCoverage));
+    let shaftMistBoost: number;
+    if (weather === 'fog') {
+      shaftMistBoost = Math.max(0.75, fogHeight * 0.92);
+    } else if (weather === 'partly-cloudy') {
+      shaftMistBoost = Math.max(0.45, brokenClouds * 0.65 + fogHeight * 0.4);
+    } else if (weather === 'snow') {
+      shaftMistBoost = 0.35 + fogHeight * 0.3;
+    } else if (weather === 'overcast' || weather === 'rain' || weather === 'thunderstorm') {
+      shaftMistBoost = brokenClouds * 0.55 + fogHeight * 0.45;
+    } else {
+      shaftMistBoost = isDawn ? Math.max(0.18, fogHeight * 0.5) : fogHeight * 0.45;
+    }
+
+    // Calibrated exposure ratio against renderer.toneMappingExposure so we never double-apply
+    // if SkyAndAtmosphere or main.ts already updated renderer.toneMappingExposure directly.
+    let exposureScale = 1.0;
+    if (
+      lighting.exposure !== undefined &&
+      Number.isFinite(lighting.exposure) &&
+      lighting.exposure > 0.1
+    ) {
+      const currentRendererExposure = Math.max(0.25, this.renderer.toneMappingExposure);
+      exposureScale = clampRange(lighting.exposure / currentRendererExposure, 0.72, 1.38);
+    }
+
+    this.targetRainIntensity = rain;
+    this.targetSnowIntensity = snow;
+    this.targetRainMood = clamp01(rainMood);
+    this.targetSnowMood = clamp01(snowMood);
+    this.targetFogHeightDensity = fogHeight;
+    this.targetLightningFlash = lightning;
+    this.targetSunVisibility = sunVis;
+    this.targetShaftCoolMix = shaftCoolMix;
+    this.targetShaftMistBoost = clamp01(shaftMistBoost);
+    this.targetExposureScale = exposureScale;
+
+    if (!this.hasExternalSunPosition) {
+      this.sunShaftColor.copy(lighting.sunColor);
     }
   }
 
@@ -1130,9 +1672,14 @@ export class PostProcessingPipeline {
     speedMps: number,
     diveAmount: number,
     nightFactor: number,
-    vrComfortVignette: number
+    vrComfortVignette: number,
+    lighting?: LightingState
   ): void {
     if (this.disposed) return;
+
+    if (lighting !== undefined) {
+      this.updateFromLighting(lighting);
+    }
 
     // CRITICAL: Bypass EffectComposer in active WebXR stereo sessions or when disabled
     // so VR renders directly at native stereo frame rate with zero stereo glitches.
@@ -1160,7 +1707,16 @@ export class PostProcessingPipeline {
       !this.uVrComfort ||
       !this.uSunScreenPos ||
       !this.uSunIntensity ||
-      !this.uSunColor
+      !this.uSunColor ||
+      !this.uRainIntensity ||
+      !this.uRainMood ||
+      !this.uSnowMood ||
+      !this.uFogHeightDensity ||
+      !this.uLightningFlash ||
+      !this.uSunVisibility ||
+      !this.uShaftCoolMix ||
+      !this.uShaftMistBoost ||
+      !this.uExposureScale
     ) {
       this.renderer.render(this.scene, this.camera);
       return;
@@ -1181,6 +1737,16 @@ export class PostProcessingPipeline {
       this.smoothedDive = targetDive;
       this.smoothedNight = targetNight;
       this.smoothedVrComfort = targetVrComfort;
+      this.smoothedRainIntensity = this.targetRainIntensity;
+      this.smoothedSnowIntensity = this.targetSnowIntensity;
+      this.smoothedRainMood = this.targetRainMood;
+      this.smoothedSnowMood = this.targetSnowMood;
+      this.smoothedFogHeightDensity = this.targetFogHeightDensity;
+      this.smoothedLightningFlash = this.targetLightningFlash;
+      this.smoothedSunVisibility = this.targetSunVisibility;
+      this.smoothedShaftCoolMix = this.targetShaftCoolMix;
+      this.smoothedShaftMistBoost = this.targetShaftMistBoost;
+      this.smoothedExposureScale = this.targetExposureScale;
       this.initialized = true;
     } else if (safeDt > 0) {
       const speedRate = targetSpeedFactor > this.smoothedSpeed ? 8.5 : 10.5;
@@ -1206,35 +1772,125 @@ export class PostProcessingPipeline {
       if (targetVrComfort === 0 && this.smoothedVrComfort < 0.0005) {
         this.smoothedVrComfort = 0;
       }
+
+      // Smooth atmospheric weather transitions (zero allocations; snap clean zeros when dry)
+      const precipAlpha = 1.0 - Math.exp(-safeDt * 4.0);
+      this.smoothedRainIntensity += (this.targetRainIntensity - this.smoothedRainIntensity) * precipAlpha;
+      if (this.targetRainIntensity === 0 && this.smoothedRainIntensity < 0.001) {
+        this.smoothedRainIntensity = 0;
+      }
+      this.smoothedSnowIntensity += (this.targetSnowIntensity - this.smoothedSnowIntensity) * precipAlpha;
+      if (this.targetSnowIntensity === 0 && this.smoothedSnowIntensity < 0.001) {
+        this.smoothedSnowIntensity = 0;
+      }
+
+      const moodAlpha = 1.0 - Math.exp(-safeDt * 3.2);
+      this.smoothedRainMood += (this.targetRainMood - this.smoothedRainMood) * moodAlpha;
+      if (this.targetRainMood === 0 && this.smoothedRainMood < 0.001) {
+        this.smoothedRainMood = 0;
+      }
+      this.smoothedSnowMood += (this.targetSnowMood - this.smoothedSnowMood) * moodAlpha;
+      if (this.targetSnowMood === 0 && this.smoothedSnowMood < 0.001) {
+        this.smoothedSnowMood = 0;
+      }
+      this.smoothedFogHeightDensity +=
+        (this.targetFogHeightDensity - this.smoothedFogHeightDensity) * moodAlpha;
+      if (this.targetFogHeightDensity === 0 && this.smoothedFogHeightDensity < 0.001) {
+        this.smoothedFogHeightDensity = 0;
+      }
+
+      const shaftAlpha = 1.0 - Math.exp(-safeDt * 3.5);
+      this.smoothedSunVisibility += (this.targetSunVisibility - this.smoothedSunVisibility) * shaftAlpha;
+      this.smoothedShaftCoolMix += (this.targetShaftCoolMix - this.smoothedShaftCoolMix) * shaftAlpha;
+      this.smoothedShaftMistBoost +=
+        (this.targetShaftMistBoost - this.smoothedShaftMistBoost) * shaftAlpha;
+
+      const exposureAlpha = 1.0 - Math.exp(-safeDt * 4.5);
+      this.smoothedExposureScale += (this.targetExposureScale - this.smoothedExposureScale) * exposureAlpha;
+
+      // Instant rising attack on lightning strikes so exposure soft-limiting protects the very first frame;
+      // crisp optical decay on falling edge
+      if (this.targetLightningFlash >= this.smoothedLightningFlash) {
+        this.smoothedLightningFlash = this.targetLightningFlash;
+      } else {
+        const flashDecay = 1.0 - Math.exp(-safeDt * 18.0);
+        this.smoothedLightningFlash +=
+          (this.targetLightningFlash - this.smoothedLightningFlash) * flashDecay;
+        if (this.targetLightningFlash === 0 && this.smoothedLightningFlash < 0.002) {
+          this.smoothedLightningFlash = 0;
+        }
+      }
     }
 
-    // Advance bounded shader clock for radial wind-streak motion
+    // Advance bounded shader clock for radial wind-streak & raindrop micro-bead motion
     this.elapsedTime = (this.elapsedTime + safeDt) % 3600.0;
 
-    // Dynamically tune selective HDR bloom: tight 0.94 day threshold + subtle warm optical halo,
-    // transitioning smoothly into neutral-hue Times Square neon glow at night
+    // Dynamically tune selective HDR bloom: tight 0.94 day / 0.90 night threshold with
+    // humid optical halo boost during rain/fog/lightning and crisp unclipped restraint in snow
     const night = this.smoothedNight;
     const nightBloomMix = night * night;
-    this.bloomPass.threshold =
-      DAY_BLOOM_THRESHOLD + (NIGHT_BLOOM_THRESHOLD - DAY_BLOOM_THRESHOLD) * nightBloomMix;
-    this.bloomPass.strength = Math.min(
-      NIGHT_BLOOM_STRENGTH,
-      DAY_BLOOM_STRENGTH + (NIGHT_BLOOM_STRENGTH - DAY_BLOOM_STRENGTH) * nightBloomMix
+    const humidScatter = clamp01(
+      this.smoothedRainIntensity * 0.65 + this.smoothedFogHeightDensity * 0.55
     );
-    this.bloomPass.radius = Math.min(
-      NIGHT_BLOOM_RADIUS,
-      DAY_BLOOM_RADIUS + (NIGHT_BLOOM_RADIUS - DAY_BLOOM_RADIUS) * nightBloomMix
+    const lightning = this.smoothedLightningFlash;
+    const snowMood = this.smoothedSnowMood;
+    const snowRestraint = Math.max(snowMood, this.smoothedSnowIntensity * 0.8);
+
+    const baseThreshold =
+      DAY_BLOOM_THRESHOLD + (NIGHT_BLOOM_THRESHOLD - DAY_BLOOM_THRESHOLD) * nightBloomMix;
+    this.bloomPass.threshold = clampRange(
+      baseThreshold - humidScatter * 0.045 - lightning * 0.06 + snowRestraint * 0.04 * (1.0 - night),
+      0.82,
+      0.99
     );
 
+    const baseStrength =
+      DAY_BLOOM_STRENGTH + (NIGHT_BLOOM_STRENGTH - DAY_BLOOM_STRENGTH) * nightBloomMix;
+    this.bloomPass.strength = clampRange(
+      baseStrength +
+        humidScatter * (0.075 + 0.045 * night) +
+        lightning * 0.16 -
+        snowRestraint * 0.035 * (1.0 - night),
+      0.16,
+      0.62
+    );
+
+    const baseRadius =
+      DAY_BLOOM_RADIUS + (NIGHT_BLOOM_RADIUS - DAY_BLOOM_RADIUS) * nightBloomMix;
+    this.bloomPass.radius = clampRange(
+      baseRadius + humidScatter * 0.13 + lightning * 0.12,
+      0.28,
+      0.66
+    );
+
+    const coolHaloMix = clamp01(
+      this.smoothedRainMood * 0.85 + this.smoothedFogHeightDensity * 0.55 + snowMood * 0.75
+    );
     const bloomTints = this.bloomPass.bloomTintColors;
     const tintCount = Math.min(bloomTints.length, DAY_BLOOM_MIP_TINTS.length);
     for (let i = 0; i < tintCount; i++) {
       const dayTint = DAY_BLOOM_MIP_TINTS[i];
-      bloomTints[i].set(
-        dayTint[0] + (1.0 - dayTint[0]) * nightBloomMix,
-        dayTint[1] + (1.0 - dayTint[1]) * nightBloomMix,
-        dayTint[2] + (1.0 - dayTint[2]) * nightBloomMix
-      );
+      const coolTint = COOL_WEATHER_BLOOM_MIP_TINTS[i];
+      const flashTint = LIGHTNING_BLOOM_MIP_TINTS[i];
+
+      // Blend warm daytime tint -> cool humid weather halo -> neutral night neon hues
+      let tr = dayTint[0] + (coolTint[0] - dayTint[0]) * coolHaloMix;
+      let tg = dayTint[1] + (coolTint[1] - dayTint[1]) * coolHaloMix;
+      let tb = dayTint[2] + (coolTint[2] - dayTint[2]) * coolHaloMix;
+
+      tr += (1.0 - tr) * nightBloomMix;
+      tg += (1.0 - tg) * nightBloomMix;
+      tb += (1.0 - tb) * nightBloomMix;
+
+      // Subtle electric blue-white bloom pop during active lightning strikes
+      if (lightning > 0.01) {
+        const flashMix = clamp01(lightning * (0.42 + i * 0.11));
+        tr += (flashTint[0] - tr) * flashMix;
+        tg += (flashTint[1] - tg) * flashMix;
+        tb += (flashTint[2] - tb) * flashMix;
+      }
+
+      bloomTints[i].set(tr, tg, tb);
     }
 
     // Auto-project scene sun into screen UV space if caller hasn't explicitly set sun position
@@ -1270,6 +1926,15 @@ export class PostProcessingPipeline {
     this.uSunScreenPos.value.copy(this.sunScreenPos);
     this.uSunIntensity.value = this.sunShaftIntensity;
     this.uSunColor.value.copy(this.sunShaftColor);
+    this.uRainIntensity.value = this.smoothedRainIntensity;
+    this.uRainMood.value = this.smoothedRainMood;
+    this.uSnowMood.value = snowMood;
+    this.uFogHeightDensity.value = this.smoothedFogHeightDensity;
+    this.uLightningFlash.value = lightning;
+    this.uSunVisibility.value = this.smoothedSunVisibility;
+    this.uShaftCoolMix.value = this.smoothedShaftCoolMix;
+    this.uShaftMistBoost.value = this.smoothedShaftMistBoost;
+    this.uExposureScale.value = this.smoothedExposureScale;
 
     this.composer.render(safeDt);
   }

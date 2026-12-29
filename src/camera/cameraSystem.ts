@@ -51,8 +51,17 @@ const WHISKER_HALF_H = 0.18;
 
 // Roll limits (radians)
 const MAX_DUTCH_ROLL_3P_RAD = 6.0 * DEG_TO_RAD; // ±6 deg cinematic banking
+const MAX_WALL_ROLL_3P = 7.2 * DEG_TO_RAD; // ±7.2 deg expressive outward wall-run bank
 const MAX_ROLL_1P_RAD = 22.0 * DEG_TO_RAD;
+const MAX_WALL_ROLL_1P_RAD = 16.0 * DEG_TO_RAD;
 const MAX_ROLL_VR_SIM_RAD = 6.0 * DEG_TO_RAD;
+
+// Wall-run clearance & framing tuning
+const WALL_RUN_YAW_OUTWARD_BIAS = 0.3249; // tan(18 deg) outward away from facade
+const WALL_CLEARANCE_3P_RUN_M = 0.72;
+const WALL_CLEARANCE_3P_CRAWL_M = 0.52;
+const WALL_CLEARANCE_1P_M = 0.24;
+const WALL_CLEARANCE_VR_SIM_M = 0.18;
 
 // Speed & energy normalization
 const SPEED_LOW_MPS = 5.0;
@@ -287,6 +296,7 @@ export class CameraSystem {
   setMode(mode: CameraMode): void {
     if (this.mode === mode) return;
     this.mode = mode;
+    this.wallClearanceOffset.set(0, 0, 0);
 
     let targetNear = NEAR_THIRD_PERSON;
     if (mode === 'third-person') {
@@ -493,25 +503,65 @@ export class CameraSystem {
           pitchRate = 1.0;
         }
         this.pitch = damp(this.pitch, targetAutoPitch, pitchRate * autoBlend, dt);
-      } else if (state.state === 'wall-running' && state.speed > 4.0) {
-        // Align smoothly along wall-run trajectory while favoring exterior side of the wall
-        const tangent = state.wallTangent;
-        let alignX = vx;
-        let alignZ = vz;
-        if (horizSpeed < 2.0 && (Math.abs(tangent.x) > 0.01 || Math.abs(tangent.z) > 0.01)) {
-          alignX = tangent.x;
-          alignZ = tangent.z;
+      } else if (state.state === 'wall-running') {
+        const wnLenSq = state.wallNormal.lengthSq();
+        if (wnLenSq > 1e-4 && (state.speed > 2.5 || state.wallRunCornerWrapping)) {
+          const invWn = 1 / Math.sqrt(wnLenSq);
+          const nx = state.wallNormal.x * invWn;
+          const nz = state.wallNormal.z * invWn;
+          const cornerRateBoost = state.wallRunCornerWrapping ? 2.85 : 2.15;
+
+          if (!state.wallRunVertical) {
+            // Horizontal wall-run: align along trajectory (vx, vz or wallTangent) biased ~18 deg
+            // outward away from wallNormal so skyscraper facade sweeps down one side while
+            // Manhattan's street canyon opens wide on the other.
+            const tangent = state.wallTangent;
+            let alignX = vx;
+            let alignZ = vz;
+            if (horizSpeed < 2.0 && (Math.abs(tangent.x) > 0.01 || Math.abs(tangent.z) > 0.01)) {
+              alignX = tangent.x;
+              alignZ = tangent.z;
+            }
+            const alignLen = Math.hypot(alignX, alignZ);
+            if (alignLen > 0.5) {
+              const invAlign = 1 / alignLen;
+              const lookX = alignX * invAlign - nx * WALL_RUN_YAW_OUTWARD_BIAS;
+              const lookZ = alignZ * invAlign - nz * WALL_RUN_YAW_OUTWARD_BIAS;
+              if (Math.hypot(lookX, lookZ) > 1e-4) {
+                const wallYaw = Math.atan2(-lookX, -lookZ);
+                this.yaw = dampAngle(this.yaw, wallYaw, cornerRateBoost * autoBlend, dt);
+              }
+            }
+          } else {
+            // Vertical climb: heroic ~18 deg oblique spire framing (smoothly blending into diagonal climbs)
+            const wallRightX = nz;
+            const wallRightZ = -nx;
+            const velAlong = vx * wallRightX + vz * wallRightZ;
+            const camAlong = -Math.sin(this.yaw) * wallRightX - Math.cos(this.yaw) * wallRightZ;
+            const preferredSign =
+              Math.abs(velAlong) > 1.5
+                ? velAlong >= 0
+                  ? 1
+                  : -1
+                : camAlong >= 0
+                  ? 1
+                  : -1;
+            const diagT = clamp(Math.abs(velAlong) / 14.0, 0, 0.85);
+            const sideWeight = WALL_RUN_YAW_OUTWARD_BIAS + diagT * 0.65;
+            const intoWeight = 1.0 - diagT * 0.65;
+            const climbLookX = -nx * intoWeight + wallRightX * preferredSign * sideWeight;
+            const climbLookZ = -nz * intoWeight + wallRightZ * preferredSign * sideWeight;
+            if (Math.hypot(climbLookX, climbLookZ) > 1e-4) {
+              const wallYaw = Math.atan2(-climbLookX, -climbLookZ);
+              this.yaw = dampAngle(this.yaw, wallYaw, cornerRateBoost * 0.9 * autoBlend, dt);
+            }
+          }
         }
-        if (Math.hypot(alignX, alignZ) > 0.5) {
-          // Slight exterior bias (~14 deg away from wall facade) for clean silhouette framing
-          const wallYaw = Math.atan2(
-            -(alignX - state.wallNormal.x * 0.25 * Math.hypot(alignX, alignZ)),
-            -(alignZ - state.wallNormal.z * 0.25 * Math.hypot(alignX, alignZ))
-          );
-          this.yaw = dampAngle(this.yaw, wallYaw, 1.85 * autoBlend, dt);
-        }
-        const targetPitch = state.wallRunVertical ? 0.16 : -0.1;
-        this.pitch = damp(this.pitch, targetPitch, 1.4 * autoBlend, dt);
+        // Vertical climb: heroic +0.24 rad look-up toward glass spire & parapet;
+        // Horizontal wall-run: sleek -0.08 rad action angle exposing the street canyon drop below.
+        const targetPitch = state.wallRunVertical ? 0.24 : -0.08;
+        const pitchRate = state.wallRunVertical ? 1.85 : 1.55;
+        this.pitch = damp(this.pitch, targetPitch, pitchRate * autoBlend, dt);
       } else if (state.state === 'grounded' && horizSpeed > 6.5 && input.moveZ > 0.25) {
         const velYaw = Math.atan2(-vx, -vz);
         const yawDiff = Math.abs(wrapAngle(velYaw - this.yaw));
@@ -546,6 +596,10 @@ export class CameraSystem {
     targetFov += state.webWingsOpen * 3.0;
     if (state.state === 'web-zipping' || state.state === 'point-launching') {
       targetFov += 4.5;
+    } else if (state.state === 'wall-running') {
+      // Dynamic speed FOV surge (+4.5 deg) when sprinting fast along Manhattan facades
+      const wallSprintT = clamp((state.speed - 6.0) / 12.0, 0, 1);
+      targetFov += wallSprintT * 4.5;
     } else if (state.state === 'perching') {
       targetFov = FOV_3P_PERCH;
     } else if (state.state === 'grounded' && state.chargeJump > 0.05) {
@@ -579,6 +633,8 @@ export class CameraSystem {
         targetDist = 5.4 + speedT * 1.5;
         break;
       case 'wall-running':
+        targetDist = 4.55 + speedT * 0.95;
+        break;
       case 'wall-crawling':
         targetDist = 4.35 + speedT * 0.65;
         break;
@@ -608,8 +664,16 @@ export class CameraSystem {
       targetPivotHeight = 1.18;
     } else if (state.state === 'wall-running' || state.state === 'wall-crawling') {
       const wallSide = state.wallNormal.dot(this.tmpRight);
-      targetShoulderRight = wallSide >= 0 ? 0.78 : -0.78;
-      targetShoulderUp = state.wallRunVertical ? 0.22 : 0.14;
+      const exteriorSign =
+        Math.abs(wallSide) > 0.08
+          ? wallSide >= 0
+            ? 1
+            : -1
+          : this.currentShoulderRight >= 0
+            ? 1
+            : -1;
+      targetShoulderRight = exteriorSign * (state.state === 'wall-running' ? 0.88 : 0.76);
+      targetShoulderUp = state.wallRunVertical ? 0.24 : 0.14;
       targetPivotHeight = 1.38;
     } else if (state.state === 'swinging') {
       // Gently open framing into carving turns & drop lens slightly during heroic upswings
@@ -642,18 +706,20 @@ export class CameraSystem {
     }
 
     // Wall standoff push during wall-run/crawl so camera stays cleanly on facade exterior
-    if (state.state === 'wall-running' || state.state === 'wall-crawling') {
-      this.tmpVecA.copy(state.wallNormal).multiplyScalar(0.42);
+    if (state.state === 'wall-running' && state.wallNormal.lengthSq() > 1e-4) {
+      this.tmpVecA.copy(state.wallNormal).normalize().multiplyScalar(WALL_CLEARANCE_3P_RUN_M);
+    } else if (state.state === 'wall-crawling' && state.wallNormal.lengthSq() > 1e-4) {
+      this.tmpVecA.copy(state.wallNormal).normalize().multiplyScalar(WALL_CLEARANCE_3P_CRAWL_M);
     } else {
       this.tmpVecA.set(0, 0, 0);
     }
     if (this.needsSnap) {
       this.wallClearanceOffset.copy(this.tmpVecA);
     } else {
-      this.wallClearanceOffset.lerp(this.tmpVecA, expAlpha(7.0, dt));
+      this.wallClearanceOffset.lerp(this.tmpVecA, expAlpha(7.5, dt));
     }
 
-    // 7. Cinematic Dutch-Tilt Roll (±6°) banking into swing & glide turns
+    // 7. Cinematic Dutch-Tilt Roll (±6° swings, ±7.2° expressive outward wall-run bank)
     let targetRoll = 0;
     if (state.state === 'swinging') {
       // Lateral pendulum G-force + active web lateral pull + turn yaw rate
@@ -678,9 +744,34 @@ export class CameraSystem {
         -latAccel * 0.004 - input.moveX * 0.065 + this.smoothedYawRate * 0.025;
       targetRoll = clamp(rawBank, -MAX_DUTCH_ROLL_3P_RAD * 0.92, MAX_DUTCH_ROLL_3P_RAD * 0.92);
     } else if (state.state === 'wall-running') {
-      // Lean camera top (+Y) outward along wallNormal so the facade tilts subtly like a steep bank
       const wallSide = state.wallNormal.dot(this.tmpRight);
-      targetRoll = clamp(-wallSide * (4.0 * DEG_TO_RAD), -4.5 * DEG_TO_RAD, 4.5 * DEG_TO_RAD);
+      if (!state.wallRunVertical) {
+        // Horizontal wall-run: expressive outward Dutch-tilt bank up to ±7.2 deg away from facade
+        const speedFactor = clamp(state.speed / 13.5, 0.55, 1.0);
+        const cornerExtra = state.wallRunCornerWrapping ? 1.12 : 1.0;
+        targetRoll = clamp(
+          -wallSide * 1.06 * speedFactor * cornerExtra * MAX_WALL_ROLL_3P,
+          -MAX_WALL_ROLL_3P,
+          MAX_WALL_ROLL_3P
+        );
+      } else {
+        // Vertical wall-run: subtle dynamic stride sway + corner-wrap bank
+        const climbSpeedFactor = clamp(state.speed / 15.0, 0.25, 1.0);
+        const strideSway = Math.sin(this.shakeTime * 11.5) * (1.15 * DEG_TO_RAD) * climbSpeedFactor;
+        const obliqueBank = -wallSide * (2.2 * DEG_TO_RAD) * climbSpeedFactor;
+        const cornerBank = state.wallRunCornerWrapping
+          ? clamp(
+              -wallSide * (4.8 * DEG_TO_RAD) + this.smoothedYawRate * 0.028,
+              -5.4 * DEG_TO_RAD,
+              5.4 * DEG_TO_RAD
+            )
+          : 0;
+        targetRoll = clamp(
+          strideSway + obliqueBank + cornerBank,
+          -MAX_WALL_ROLL_3P * 0.8,
+          MAX_WALL_ROLL_3P * 0.8
+        );
+      }
     } else if (state.state === 'diving') {
       targetRoll = clamp(-input.moveX * (3.5 * DEG_TO_RAD), -4.0 * DEG_TO_RAD, 4.0 * DEG_TO_RAD);
     }
@@ -720,10 +811,13 @@ export class CameraSystem {
       const aheadScale =
         state.state === 'swinging' || state.state === 'gliding'
           ? 0.012
-          : state.state === 'grounded'
-            ? 0.008
-            : 0.006;
-      this.tmpVecC.set(vx * aheadScale, vy * aheadScale * 0.35, vz * aheadScale);
+          : state.state === 'wall-running'
+            ? 0.01
+            : state.state === 'grounded'
+              ? 0.008
+              : 0.006;
+      const aheadYWeight = state.state === 'wall-running' && state.wallRunVertical ? 0.6 : 0.35;
+      this.tmpVecC.set(vx * aheadScale, vy * aheadScale * aheadYWeight, vz * aheadScale);
       const aheadLen = this.tmpVecC.length();
       if (aheadLen > 0.65) {
         this.tmpVecC.multiplyScalar(0.65 / aheadLen);
@@ -948,6 +1042,9 @@ export class CameraSystem {
     targetFov += state.webWingsOpen * 2.5;
     if (state.state === 'web-zipping' || state.state === 'point-launching') {
       targetFov += 4.0;
+    } else if (state.state === 'wall-running') {
+      const wallSprintT = clamp((state.speed - 6.0) / 12.0, 0, 1);
+      targetFov += wallSprintT * 3.5;
     } else if (state.state === 'perching') {
       targetFov = 72.0;
     }
@@ -959,7 +1056,7 @@ export class CameraSystem {
       : damp(this.currentFov, targetFov, fovLambda, dt);
     this.applyFov(this.currentFov);
 
-    // 3. Physical Head-Bob on Sprint & Wall-Run
+    // 3. Physical Head-Bob on Sprint & Crisp Rhythmic Vertical/Horizontal Wall-Run Cadence
     const horizSpeed = Math.hypot(state.velocity.x, state.velocity.z);
     let targetBobAmp = 0;
     let bobFreq = 9.0;
@@ -968,8 +1065,10 @@ export class CameraSystem {
       targetBobAmp = clamp((horizSpeed - 1.2) / 14.0, 0, 1);
       bobFreq = 8.5 + targetBobAmp * 5.0;
     } else if (state.state === 'wall-running' && state.speed > 2.5) {
-      targetBobAmp = clamp(state.speed / 16.0, 0.35, 1.1);
-      bobFreq = 12.5 + targetBobAmp * 2.5;
+      targetBobAmp = clamp(state.speed / 15.5, 0.4, 1.15);
+      bobFreq = state.wallRunVertical
+        ? 13.5 + targetBobAmp * 3.0
+        : 12.2 + targetBobAmp * 2.6;
     }
 
     this.headBobAmp = this.needsSnap ? targetBobAmp : damp(this.headBobAmp, targetBobAmp, 10.0, dt);
@@ -977,9 +1076,24 @@ export class CameraSystem {
       this.headBobPhase = (this.headBobPhase + dt * bobFreq) % TWO_PI;
     }
 
-    const bobVert = Math.sin(this.headBobPhase * 2.0) * 0.032 * this.headBobAmp;
-    const bobSide = Math.cos(this.headBobPhase) * 0.018 * this.headBobAmp;
-    const bobPitch = Math.sin(this.headBobPhase * 2.0 - 0.45) * 0.006 * this.headBobAmp;
+    let bobVertScale = 0.032;
+    let bobSideScale = 0.018;
+    let bobPitchScale = 0.006;
+    if (state.state === 'wall-running') {
+      if (state.wallRunVertical) {
+        bobVertScale = 0.038;
+        bobSideScale = 0.015;
+        bobPitchScale = 0.0085;
+      } else {
+        bobVertScale = 0.028;
+        bobSideScale = 0.022;
+        bobPitchScale = 0.0065;
+      }
+    }
+
+    const bobVert = Math.sin(this.headBobPhase * 2.0) * bobVertScale * this.headBobAmp;
+    const bobSide = Math.cos(this.headBobPhase) * bobSideScale * this.headBobAmp;
+    const bobPitch = Math.sin(this.headBobPhase * 2.0 - 0.45) * bobPitchScale * this.headBobAmp;
 
     // 4. Horizon Roll blended by (1 - firstPersonHorizonLock)
     const horizonLock = clamp(this.firstPersonHorizonLock, 0, 1);
@@ -1013,7 +1127,16 @@ export class CameraSystem {
         targetRoll = clamp(targetRoll, -14.0 * DEG_TO_RAD * rollFreedom, 14.0 * DEG_TO_RAD * rollFreedom);
       } else if (state.state === 'wall-running') {
         const wallSide = state.wallNormal.dot(this.tmpRight);
-        targetRoll = -wallSide * (18.0 * DEG_TO_RAD) * rollFreedom;
+        const wallSpeedT = clamp(state.speed / 13.5, 0.55, 1.0);
+        const strideRoll = Math.sin(this.headBobPhase) * (0.9 * DEG_TO_RAD) * this.headBobAmp;
+        if (!state.wallRunVertical) {
+          targetRoll = (-wallSide * MAX_WALL_ROLL_1P_RAD * wallSpeedT + strideRoll) * rollFreedom;
+        } else {
+          const cornerRoll = state.wallRunCornerWrapping ? -wallSide * (6.5 * DEG_TO_RAD) : 0;
+          targetRoll =
+            (-wallSide * (9.5 * DEG_TO_RAD) * wallSpeedT + cornerRoll + strideRoll * 1.15) *
+            rollFreedom;
+        }
       } else if (state.state === 'diving') {
         targetRoll = -input.moveX * (10.0 * DEG_TO_RAD) * rollFreedom;
       }
@@ -1023,9 +1146,11 @@ export class CameraSystem {
       const upDotRight = this.tmpHeadUp.dot(this.tmpRight);
       const upDotUp = this.tmpHeadUp.dot(this.tmpUp);
       const headRoll = -Math.atan2(upDotRight, Math.max(0.4, Math.abs(upDotUp)));
-      targetRoll += clamp(headRoll, -0.35, 0.35) * 0.32 * rollFreedom;
+      const headRollWeight = state.state === 'wall-running' ? 0.14 : 0.32;
+      targetRoll += clamp(headRoll, -0.35, 0.35) * headRollWeight * rollFreedom;
 
-      const maxRoll = MAX_ROLL_1P_RAD * rollFreedom;
+      const maxRoll =
+        (state.state === 'wall-running' ? MAX_WALL_ROLL_1P_RAD : MAX_ROLL_1P_RAD) * rollFreedom;
       targetRoll = clamp(targetRoll, -maxRoll, maxRoll);
     }
 
@@ -1050,6 +1175,21 @@ export class CameraSystem {
       );
     }
 
+    const onWall =
+      (state.state === 'wall-running' || state.state === 'wall-crawling') &&
+      state.wallNormal.lengthSq() > 1e-4;
+
+    if (onWall) {
+      // Immediate guaranteed 0.24m exterior standoff along wallNormal (zero lag on 90 deg corner wraps)
+      this.tmpVecB.copy(state.wallNormal).normalize();
+      this.wallClearanceOffset.copy(this.tmpVecB).multiplyScalar(WALL_CLEARANCE_1P_M);
+    } else if (this.needsSnap) {
+      this.wallClearanceOffset.set(0, 0, 0);
+    } else {
+      this.tmpVecA.set(0, 0, 0);
+      this.wallClearanceOffset.lerp(this.tmpVecA, expAlpha(12.0, dt));
+    }
+
     // Forward & upward visor clearance (+0.22m along camera view direction, +0.08m up from head eye pivot)
     // so the near-plane never clips neck/shoulder/chest while forearms shooting webs & legs remain visible
     this.tmpFinalCamPos
@@ -1057,23 +1197,54 @@ export class CameraSystem {
       .addScaledVector(this.tmpLookDir, FP_FORWARD_OFFSET_M)
       .addScaledVector(this.tmpUp, FP_UP_OFFSET_M)
       .addScaledVector(this.tmpRight, bobSide)
-      .addScaledVector(this.worldUp, bobVert + this.landingDip * 0.65);
+      .addScaledVector(this.worldUp, bobVert + this.landingDip * 0.65)
+      .add(this.wallClearanceOffset);
 
-    // Slight wall push on wall-run/wall-crawl so near-plane never clips skyscraper brick/glass
-    if (state.state === 'wall-running' || state.state === 'wall-crawling') {
-      this.tmpFinalCamPos.addScaledVector(state.wallNormal, 0.14);
+    // If looking into the building facade while wall-running, cancel any inward visor push
+    // so guaranteed 0.24m wallNormal clearance is strictly preserved
+    if (onWall) {
+      const lookIntoWall = -this.tmpLookDir.dot(this.tmpVecB);
+      if (lookIntoWall > 0) {
+        this.tmpFinalCamPos.addScaledVector(this.tmpVecB, lookIntoWall * FP_FORWARD_OFFSET_M);
+      }
     }
 
     // Short 1st-person wall-clip guard from torso center to eye
+    const fpClipMargin = onWall ? WALL_CLEARANCE_1P_M : 0.18;
     this.tmpSafePivot.set(state.position.x, state.position.y + 1.35, state.position.z);
     this.tmpVecA.subVectors(this.tmpFinalCamPos, this.tmpSafePivot);
     const eyeSpan = this.tmpVecA.length();
     if (eyeSpan > 0.05) {
       this.tmpRayDir.copy(this.tmpVecA).multiplyScalar(1 / eyeSpan);
-      const hit = world.raycastWorld(this.tmpSafePivot, this.tmpRayDir, eyeSpan + 0.18);
+      const hit = world.raycastWorld(this.tmpSafePivot, this.tmpRayDir, eyeSpan + fpClipMargin);
       if (hit !== null) {
-        const safeSpan = Math.max(0.02, hit.distance - 0.18);
+        const safeSpan = Math.max(0.02, hit.distance - fpClipMargin);
         this.tmpFinalCamPos.copy(this.tmpSafePivot).addScaledVector(this.tmpRayDir, safeSpan);
+      }
+    }
+
+    // Direct 0.24m facade near-plane guard along -wallNormal (and lookDir during 90 deg corner wraps)
+    if (onWall) {
+      this.tmpRayDir.copy(this.tmpVecB).negate();
+      const wallCheck = world.raycastWorld(this.tmpFinalCamPos, this.tmpRayDir, WALL_CLEARANCE_1P_M);
+      if (wallCheck !== null && wallCheck.distance < WALL_CLEARANCE_1P_M) {
+        this.tmpFinalCamPos.addScaledVector(
+          wallCheck.normal,
+          WALL_CLEARANCE_1P_M - wallCheck.distance
+        );
+      }
+      if (state.wallRunCornerWrapping) {
+        const cornerHit = world.raycastWorld(
+          this.tmpFinalCamPos,
+          this.tmpLookDir,
+          WALL_CLEARANCE_1P_M
+        );
+        if (cornerHit !== null && cornerHit.distance < WALL_CLEARANCE_1P_M) {
+          this.tmpFinalCamPos.addScaledVector(
+            cornerHit.normal,
+            WALL_CLEARANCE_1P_M - cornerHit.distance
+          );
+        }
       }
     }
 
@@ -1094,7 +1265,7 @@ export class CameraSystem {
     if (shake > 1e-4) {
       const t = this.shakeTime;
       shakePitch = Math.sin(t * 44.0) * shake * 0.22;
-      shakeRoll = Math.cos(t * 39.0) * shake * 0.28 * (0.25 + 0.75 * rollFreedom);
+      shakeRoll = Math.cos(t * 39.0) * shake * 0.28 * rollFreedom;
     }
 
     // 6. Commit camera transform
@@ -1142,6 +1313,9 @@ export class CameraSystem {
       this.vrRigYaw = dampAngle(this.vrRigYaw, this.yaw, 24.0, dt);
     }
 
+    // Strictly rock-steady horizon in presenting WebXR (zero forced roll even during wall-runs!)
+    this.currentRoll = 0;
+
     if (xrRig !== null) {
       xrRig.position.copy(this.smoothedRigPos);
       // Strictly keep XR rig horizon-level (Y-only yaw) so real 6DoF HMD drives stereo pose natively
@@ -1186,8 +1360,28 @@ export class CameraSystem {
       this.vrRigYaw = this.yaw;
     }
 
+    // Gently push desktop VR-sim eye clearance 0.18m outward along wallNormal during wall-runs
+    // so skyscraper facades never clip the near plane (with strictly zero forced wall-run roll)
+    if (
+      (state.state === 'wall-running' || state.state === 'wall-crawling') &&
+      state.wallNormal.lengthSq() > 1e-4
+    ) {
+      this.tmpVecA.copy(state.wallNormal).normalize().multiplyScalar(WALL_CLEARANCE_VR_SIM_M);
+    } else {
+      this.tmpVecA.set(0, 0, 0);
+    }
+    if (this.needsSnap) {
+      this.wallClearanceOffset.copy(this.tmpVecA);
+    } else {
+      this.wallClearanceOffset.lerp(this.tmpVecA, expAlpha(14.0, dt));
+    }
+
+    const rigWorldX = this.smoothedRigPos.x + this.wallClearanceOffset.x;
+    const rigWorldY = this.smoothedRigPos.y + this.wallClearanceOffset.y;
+    const rigWorldZ = this.smoothedRigPos.z + this.wallClearanceOffset.z;
+
     if (xrRig !== null) {
-      xrRig.position.copy(this.smoothedRigPos);
+      xrRig.position.set(rigWorldX, rigWorldY, rigWorldZ);
       xrRig.rotation.set(0, this.vrRigYaw, 0, 'YXZ');
     }
 
@@ -1249,15 +1443,10 @@ export class CameraSystem {
 
     // 5. Place camera at hero eye height inside xrRig (works whether parented to xrRig or scene)
     const eyeLocalY = this.currentEyeHeight + bobY + this.landingDip * 0.45;
-    const groundY = world.getGroundHeight(this.smoothedRigPos.x, this.smoothedRigPos.z);
-    const minSurfaceY = world.isOverWater(this.smoothedRigPos.x, this.smoothedRigPos.z)
-      ? Math.max(groundY, 0.0)
-      : groundY;
-    const clampedWorldEyeY = Math.max(
-      this.smoothedRigPos.y + eyeLocalY,
-      minSurfaceY + GROUND_CLEARANCE_1P_M
-    );
-    const safeLocalEyeY = clampedWorldEyeY - this.smoothedRigPos.y;
+    const groundY = world.getGroundHeight(rigWorldX, rigWorldZ);
+    const minSurfaceY = world.isOverWater(rigWorldX, rigWorldZ) ? Math.max(groundY, 0.0) : groundY;
+    const clampedWorldEyeY = Math.max(rigWorldY + eyeLocalY, minSurfaceY + GROUND_CLEARANCE_1P_M);
+    const safeLocalEyeY = clampedWorldEyeY - rigWorldY;
 
     const cameraInsideXrRig = xrRig !== null && this.camera.parent === xrRig;
     if (cameraInsideXrRig) {
@@ -1266,9 +1455,9 @@ export class CameraSystem {
       this.camera.quaternion.setFromEuler(this.tmpEuler);
     } else {
       this.camera.position.set(
-        this.smoothedRigPos.x + cosY * bobX,
+        rigWorldX + cosY * bobX,
         clampedWorldEyeY,
-        this.smoothedRigPos.z - sinY * bobX
+        rigWorldZ - sinY * bobX
       );
       this.tmpEuler.set(this.pitch, this.yaw, this.currentRoll, 'YXZ');
       this.camera.quaternion.setFromEuler(this.tmpEuler);
@@ -1303,12 +1492,11 @@ export class CameraSystem {
     const sinP = Math.sin(this.pitch);
     const cosP = Math.cos(this.pitch);
 
-    // Camera world eye position and gaze direction
-    this.tmpHeadPos.set(
-      this.smoothedRigPos.x,
-      this.smoothedRigPos.y + eyeLocalY,
-      this.smoothedRigPos.z
-    );
+    // Camera world eye position and gaze direction (includes VR-sim wall clearance offset)
+    const rigOriginX = this.smoothedRigPos.x + this.wallClearanceOffset.x;
+    const rigOriginY = this.smoothedRigPos.y + this.wallClearanceOffset.y;
+    const rigOriginZ = this.smoothedRigPos.z + this.wallClearanceOffset.z;
+    this.tmpHeadPos.set(rigOriginX, rigOriginY + eyeLocalY, rigOriginZ);
     this.tmpLookDir.set(-sinY * cosP, sinP, -cosY * cosP);
 
     // Gaze convergence target (38m ahead, or active point-launch perch when aiming nearby)
@@ -1390,7 +1578,10 @@ export class CameraSystem {
       }
 
       // Convert local hand position to world space
-      worldPos.copy(localPos).applyQuaternion(this.tmpQuatA).add(this.smoothedRigPos);
+      worldPos.copy(localPos).applyQuaternion(this.tmpQuatA);
+      worldPos.x += rigOriginX;
+      worldPos.y += rigOriginY;
+      worldPos.z += rigOriginZ;
 
       // Determine world-space aim direction (toward web anchor if attached, else gaze convergence)
       if (web.active) {
