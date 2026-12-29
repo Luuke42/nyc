@@ -1,0 +1,147 @@
+import * as THREE from 'three';
+
+export type CameraMode = 'third-person' | 'first-person' | 'vr';
+
+export type TimeOfDayPreset = 'golden-hour' | 'midday' | 'neon-rain-night' | 'dawn';
+
+export type TraversalState =
+  | 'grounded'
+  | 'airborne'
+  | 'swinging'
+  | 'wall-running'
+  | 'wall-crawling'
+  | 'diving'
+  | 'web-zipping'
+  | 'point-launching'
+  | 'perching'
+  | 'gliding'
+  | 'landing-roll';
+
+export type HandSide = 'left' | 'right';
+
+export interface WebLineState {
+  active: boolean;
+  side: HandSide;
+  anchor: THREE.Vector3;
+  handWorldPos: THREE.Vector3;
+  restLength: number;
+  currentLength: number;
+  tension: number; // 0..1+
+  shootProgress: number; // 0..1 rapid whip-out animation
+  attachNormal: THREE.Vector3;
+}
+
+export interface PointLaunchTarget {
+  valid: boolean;
+  position: THREE.Vector3;
+  normal: THREE.Vector3;
+  screenX: number; // normalized -1..1
+  screenY: number; // normalized -1..1
+  distance: number;
+  kind: 'rooftop-corner' | 'spire' | 'water-tower' | 'lamp' | 'bridge';
+}
+
+export interface InputSnapshot {
+  moveX: number; // -1..1 right
+  moveZ: number; // -1..1 forward
+  lookDeltaX: number;
+  lookDeltaY: number;
+  swingHeld: boolean;
+  swingPressed: boolean;
+  swingReleased: boolean;
+  /** Secondary VR/dual-hand left swing */
+  swingLeftHeld: boolean;
+  swingLeftPressed: boolean;
+  swingLeftReleased: boolean;
+  jumpHeld: boolean;
+  jumpPressed: boolean;
+  jumpReleased: boolean;
+  sprintHeld: boolean;
+  diveHeld: boolean;
+  webZipPressed: boolean;
+  pointLaunchPressed: boolean;
+  glideTogglePressed: boolean;
+  cameraCyclePressed: boolean;
+  /** 1=3rd, 2=1st, 3=VR/VR-sim */
+  cameraDirectSelect: CameraMode | null;
+  vrLeftAimOrigin: THREE.Vector3 | null;
+  vrLeftAimDir: THREE.Vector3 | null;
+  vrRightAimOrigin: THREE.Vector3 | null;
+  vrRightAimDir: THREE.Vector3 | null;
+  vrLeftHandVelocity: THREE.Vector3 | null;
+  vrRightHandVelocity: THREE.Vector3 | null;
+}
+
+export interface HeroPhysicsState {
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  acceleration: THREE.Vector3;
+  facingYaw: number;
+  bodyQuat: THREE.Quaternion;
+  state: TraversalState;
+  stateTime: number;
+  grounded: boolean;
+  groundNormal: THREE.Vector3;
+  wallNormal: THREE.Vector3;
+  wallTangent: THREE.Vector3;
+  wallRunVertical: boolean;
+  speed: number;
+  altitudeAGL: number; // meters above ground/water
+  diveEnergy: number; // 0..1 stored kinetic energy from dive-bombing
+  chargeJump: number; // 0..1 ground charge
+  zipCharges: number; // 0..2
+  lastSwingSide: HandSide;
+  leftWeb: WebLineState;
+  rightWeb: WebLineState;
+  pointTarget: PointLaunchTarget;
+  landingImpactSpeed: number;
+  gForce: number;
+  /** For procedural animation & camera */
+  cameraForward: THREE.Vector3;
+  cameraRight: THREE.Vector3;
+  airSpinRate: THREE.Vector3;
+  webWingsOpen: number; // 0..1 smooth deployment
+}
+
+export interface BuildingCollider {
+  id: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  groundY: number;
+  topY: number;
+  cx: number;
+  cz: number;
+  ring: Float32Array;
+  flags: number;
+}
+
+export interface SpatialWorldQuery {
+  getGroundHeight(x: number, z: number): number;
+  isOverWater(x: number, z: number): boolean;
+  queryBuildingsNear(x: number, z: number, radius: number, out: BuildingCollider[]): number;
+  raycastWorld(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number
+  ): { point: THREE.Vector3; normal: THREE.Vector3; distance: number; buildingId: number } | null;
+  getPointLaunchCandidates(
+    origin: THREE.Vector3,
+    forward: THREE.Vector3,
+    maxDist: number
+  ): Array<{ position: THREE.Vector3; normal: THREE.Vector3; kind: PointLaunchTarget['kind'] }>;
+  getDistrictName(x: number, z: number): string;
+}
+
+export interface LightingState {
+  preset: TimeOfDayPreset;
+  sunDirection: THREE.Vector3;
+  sunColor: THREE.Color;
+  sunIntensity: number;
+  ambientColor: THREE.Color;
+  fogColor: THREE.Color;
+  fogDensity: number;
+  wetness: number; // 0..1 wet asphalt & specular boost
+  nightEmissive: number; // 0..1 interior & neon window intensity
+}

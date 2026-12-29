@@ -1,0 +1,8 @@
+node_modules/
+dist/
+data-raw/
+qa-output/
+blender_assets/renders/
+*.log
+.DS_Store
+Thumbs.db
