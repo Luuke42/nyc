@@ -1,0 +1,625 @@
+{
+  "heads": [
+    {
+      "index": 0,
+      "id": "nathan",
+      "label": "Nathan",
+      "file": "head_00_nathan.glb",
+      "gender": "male",
+      "style": "casual",
+      "skinRgb": [
+        0.6334,
+        0.4064,
+        0.3709
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 759,
+      "kb": 61.5
+    },
+    {
+      "index": 1,
+      "id": "sophia",
+      "label": "Sophia",
+      "file": "head_01_sophia.glb",
+      "gender": "female",
+      "style": "casual",
+      "skinRgb": [
+        0.6707,
+        0.4139,
+        0.3557
+      ],
+      "canWearHat": true,
+      "canSwapHair": false,
+      "tris": 819,
+      "kb": 62.5
+    },
+    {
+      "index": 2,
+      "id": "eric",
+      "label": "Eric",
+      "file": "head_02_eric.glb",
+      "gender": "male",
+      "style": "business",
+      "skinRgb": [
+        0.6685,
+        0.4057,
+        0.3374
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 819,
+      "kb": 56.3
+    },
+    {
+      "index": 3,
+      "id": "carla",
+      "label": "Carla",
+      "file": "head_03_carla.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.5961,
+        0.3602,
+        0.3233
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 819,
+      "kb": 58.7
+    },
+    {
+      "index": 4,
+      "id": "claudia",
+      "label": "Claudia",
+      "file": "head_04_claudia.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.6681,
+        0.4437,
+        0.4023
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 820,
+      "kb": 63.1
+    },
+    {
+      "index": 5,
+      "id": "dennis",
+      "label": "Dennis",
+      "file": "head_05_dennis.glb",
+      "gender": "male",
+      "style": "business",
+      "skinRgb": [
+        0.7689,
+        0.5516,
+        0.4914
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 819,
+      "kb": 51.1
+    },
+    {
+      "index": 6,
+      "id": "manuel",
+      "label": "Manuel",
+      "file": "head_06_manuel.glb",
+      "gender": "male",
+      "style": "casual",
+      "skinRgb": [
+        0.6742,
+        0.4428,
+        0.4028
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 819,
+      "kb": 65.4
+    },
+    {
+      "index": 7,
+      "id": "mei",
+      "label": "Mei",
+      "file": "head_07_mei.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.6974,
+        0.5072,
+        0.3959
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 819,
+      "kb": 63.7
+    },
+    {
+      "index": 8,
+      "id": "marcus",
+      "label": "Marcus",
+      "file": "head_08_marcus.glb",
+      "gender": "male",
+      "style": "streetwear",
+      "skinRgb": [
+        0.7235,
+        0.5323,
+        0.4664
+      ],
+      "canWearHat": false,
+      "canSwapHair": false,
+      "tris": 819,
+      "kb": 54.1
+    },
+    {
+      "index": 9,
+      "id": "alex",
+      "label": "Alex",
+      "file": "head_09_alex.glb",
+      "gender": "male",
+      "style": "casual",
+      "skinRgb": [
+        0.4931,
+        0.4035,
+        0.3017
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 820,
+      "kb": 51.8
+    },
+    {
+      "index": 10,
+      "id": "metzger",
+      "label": "Metzger",
+      "file": "head_10_metzger.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.4799,
+        0.3061,
+        0.2219
+      ],
+      "canWearHat": true,
+      "canSwapHair": false,
+      "tris": 1079,
+      "kb": 143.9
+    },
+    {
+      "index": 11,
+      "id": "ivory",
+      "label": "Ivory",
+      "file": "head_11_ivory.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.6303,
+        0.5319,
+        0.4611
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 819,
+      "kb": 121.6
+    },
+    {
+      "index": 12,
+      "id": "devon",
+      "label": "Devon",
+      "file": "head_12_devon.glb",
+      "gender": "male",
+      "style": "summer",
+      "skinRgb": [
+        0.4162,
+        0.3226,
+        0.2937
+      ],
+      "canWearHat": true,
+      "canSwapHair": true,
+      "tris": 820,
+      "kb": 52.7
+    }
+  ],
+  "tops": [
+    {
+      "index": 0,
+      "id": "nathan",
+      "label": "Nathan",
+      "file": "top_00_nathan.glb",
+      "gender": "male",
+      "style": "casual",
+      "skinRgb": [
+        0.6334,
+        0.4064,
+        0.3709
+      ],
+      "hasExposedSkin": true,
+      "tris": 1279,
+      "kb": 74.3
+    },
+    {
+      "index": 1,
+      "id": "sophia",
+      "label": "Sophia",
+      "file": "top_01_sophia.glb",
+      "gender": "female",
+      "style": "casual",
+      "skinRgb": [
+        0.6707,
+        0.4139,
+        0.3557
+      ],
+      "hasExposedSkin": true,
+      "tris": 1279,
+      "kb": 73.1
+    },
+    {
+      "index": 2,
+      "id": "eric",
+      "label": "Eric",
+      "file": "top_02_eric.glb",
+      "gender": "male",
+      "style": "business",
+      "skinRgb": [
+        0.6685,
+        0.4057,
+        0.3374
+      ],
+      "hasExposedSkin": false,
+      "tris": 1280,
+      "kb": 71.2
+    },
+    {
+      "index": 3,
+      "id": "carla",
+      "label": "Carla",
+      "file": "top_03_carla.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.5961,
+        0.3602,
+        0.3233
+      ],
+      "hasExposedSkin": false,
+      "tris": 1279,
+      "kb": 71.6
+    },
+    {
+      "index": 4,
+      "id": "claudia",
+      "label": "Claudia",
+      "file": "top_04_claudia.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.6681,
+        0.4437,
+        0.4023
+      ],
+      "hasExposedSkin": false,
+      "tris": 1279,
+      "kb": 73.1
+    },
+    {
+      "index": 5,
+      "id": "dennis",
+      "label": "Dennis",
+      "file": "top_05_dennis.glb",
+      "gender": "male",
+      "style": "business",
+      "skinRgb": [
+        0.7689,
+        0.5516,
+        0.4914
+      ],
+      "hasExposedSkin": false,
+      "tris": 1279,
+      "kb": 66.8
+    },
+    {
+      "index": 6,
+      "id": "manuel",
+      "label": "Manuel",
+      "file": "top_06_manuel.glb",
+      "gender": "male",
+      "style": "casual",
+      "skinRgb": [
+        0.6742,
+        0.4428,
+        0.4028
+      ],
+      "hasExposedSkin": true,
+      "tris": 1280,
+      "kb": 76.9
+    },
+    {
+      "index": 7,
+      "id": "marcus",
+      "label": "Marcus",
+      "file": "top_07_marcus.glb",
+      "gender": "unisex",
+      "style": "streetwear",
+      "skinRgb": [
+        0.7235,
+        0.5323,
+        0.4664
+      ],
+      "hasExposedSkin": false,
+      "tris": 1279,
+      "kb": 67.2
+    },
+    {
+      "index": 8,
+      "id": "devon",
+      "label": "Devon",
+      "file": "top_09_devon.glb",
+      "gender": "male",
+      "style": "summer",
+      "skinRgb": [
+        0.4162,
+        0.3226,
+        0.2937
+      ],
+      "hasExposedSkin": true,
+      "tris": 1280,
+      "kb": 65.9
+    }
+  ],
+  "bottoms": [
+    {
+      "index": 0,
+      "id": "nathan",
+      "label": "Nathan",
+      "file": "bot_00_nathan.glb",
+      "gender": "unisex",
+      "style": "casual",
+      "skinRgb": [
+        0.6334,
+        0.4064,
+        0.3709
+      ],
+      "hasExposedSkin": false,
+      "tris": 1120,
+      "kb": 68.7
+    },
+    {
+      "index": 1,
+      "id": "sophia",
+      "label": "Sophia",
+      "file": "bot_01_sophia.glb",
+      "gender": "female",
+      "style": "casual",
+      "skinRgb": [
+        0.6707,
+        0.4139,
+        0.3557
+      ],
+      "hasExposedSkin": false,
+      "tris": 1119,
+      "kb": 66.5
+    },
+    {
+      "index": 2,
+      "id": "eric",
+      "label": "Eric",
+      "file": "bot_02_eric.glb",
+      "gender": "male",
+      "style": "business",
+      "skinRgb": [
+        0.6685,
+        0.4057,
+        0.3374
+      ],
+      "hasExposedSkin": false,
+      "tris": 1120,
+      "kb": 62.6
+    },
+    {
+      "index": 3,
+      "id": "carla",
+      "label": "Carla",
+      "file": "bot_03_carla.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.5961,
+        0.3602,
+        0.3233
+      ],
+      "hasExposedSkin": false,
+      "tris": 1120,
+      "kb": 64.2
+    },
+    {
+      "index": 4,
+      "id": "claudia",
+      "label": "Claudia",
+      "file": "bot_04_claudia.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.6681,
+        0.4437,
+        0.4023
+      ],
+      "hasExposedSkin": false,
+      "tris": 1119,
+      "kb": 66.5
+    },
+    {
+      "index": 5,
+      "id": "dennis",
+      "label": "Dennis",
+      "file": "bot_05_dennis.glb",
+      "gender": "male",
+      "style": "business",
+      "skinRgb": [
+        0.7689,
+        0.5516,
+        0.4914
+      ],
+      "hasExposedSkin": false,
+      "tris": 1120,
+      "kb": 60.3
+    },
+    {
+      "index": 6,
+      "id": "manuel",
+      "label": "Manuel",
+      "file": "bot_06_manuel.glb",
+      "gender": "unisex",
+      "style": "casual",
+      "skinRgb": [
+        0.6742,
+        0.4428,
+        0.4028
+      ],
+      "hasExposedSkin": false,
+      "tris": 1119,
+      "kb": 72.1
+    },
+    {
+      "index": 7,
+      "id": "metzger",
+      "label": "Metzger",
+      "file": "bot_08_metzger.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.4799,
+        0.3061,
+        0.2219
+      ],
+      "hasExposedSkin": false,
+      "tris": 1349,
+      "kb": 172.3
+    },
+    {
+      "index": 8,
+      "id": "ivory",
+      "label": "Ivory",
+      "file": "bot_09_ivory.glb",
+      "gender": "female",
+      "style": "business",
+      "skinRgb": [
+        0.6303,
+        0.5319,
+        0.4611
+      ],
+      "hasExposedSkin": true,
+      "tris": 1120,
+      "kb": 155.5
+    },
+    {
+      "index": 9,
+      "id": "devon",
+      "label": "Devon",
+      "file": "bot_10_devon.glb",
+      "gender": "male",
+      "style": "summer",
+      "skinRgb": [
+        0.4162,
+        0.3226,
+        0.2937
+      ],
+      "hasExposedSkin": true,
+      "tris": 1120,
+      "kb": 60.0
+    }
+  ],
+  "accessories": [
+    {
+      "index": 0,
+      "id": "ny_cap",
+      "label": "NY Baseball Cap",
+      "file": "acc_00_ny_cap.glb",
+      "accKind": "headwear",
+      "gender": "unisex",
+      "tris": 549,
+      "kb": 48.2
+    },
+    {
+      "index": 1,
+      "id": "beanie",
+      "label": "Knit Wool Beanie",
+      "file": "acc_01_beanie.glb",
+      "accKind": "headwear",
+      "gender": "unisex",
+      "tris": 500,
+      "kb": 46.6
+    },
+    {
+      "index": 2,
+      "id": "fedora",
+      "label": "Classic NYC Fedora",
+      "file": "acc_02_fedora.glb",
+      "accKind": "headwear",
+      "gender": "unisex",
+      "tris": 549,
+      "kb": 30.5
+    },
+    {
+      "index": 3,
+      "id": "sunglasses",
+      "label": "NYC Sunglasses",
+      "file": "acc_03_sunglasses.glb",
+      "accKind": "eyewear",
+      "gender": "unisex",
+      "tris": 479,
+      "kb": 35.8
+    },
+    {
+      "index": 4,
+      "id": "backpack_blk",
+      "label": "Commuter Backpack",
+      "file": "acc_04_backpack_blk.glb",
+      "accKind": "backpack",
+      "gender": "unisex",
+      "tris": 889,
+      "kb": 60.7
+    },
+    {
+      "index": 5,
+      "id": "backpack_blue",
+      "label": "Roll-Top Backpack",
+      "file": "acc_05_backpack_blue.glb",
+      "accKind": "backpack",
+      "gender": "unisex",
+      "tris": 2923,
+      "kb": 120.9
+    },
+    {
+      "index": 6,
+      "id": "hair_wavy_bob",
+      "label": "Wavy Bob Hair",
+      "file": "acc_06_hair_wavy_bob.glb",
+      "accKind": "hair",
+      "gender": "female",
+      "tris": 950,
+      "kb": 175.0
+    },
+    {
+      "index": 7,
+      "id": "hair_ponytail",
+      "label": "High Ponytail",
+      "file": "acc_07_hair_ponytail.glb",
+      "accKind": "hair",
+      "gender": "female",
+      "tris": 950,
+      "kb": 183.3
+    },
+    {
+      "index": 8,
+      "id": "hair_wolf_cut",
+      "label": "Layered Wolf Cut",
+      "file": "acc_08_hair_wolf_cut.glb",
+      "accKind": "hair",
+      "gender": "unisex",
+      "tris": 1052,
+      "kb": 216.4
+    }
+  ]
+}
